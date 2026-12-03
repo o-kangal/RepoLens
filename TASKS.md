@@ -6,7 +6,7 @@
 
 ## Plan Architecture & Prerequisites
 - **Goal:** Build RepoLens as described in `docs/plans/RepoLens_Plan.md`: cited answers about a repository, a measured comparison of naive and AST chunking, an MCP server, a React UI and a CI eval gate.
-- **Execution Strategy:** Phase 1 (working cited answer, Tasks 1–16) -> Phase 2 (AST chunking and evals, Tasks 17–26) -> Phase 3 (MCP, agent, polish, Tasks 27–38) -> optional analyzer manifest support (Task 39).
+- **Execution Strategy:** Phase 1 (working cited answer, Tasks 1–16) -> Phase 2 (AST chunking and evals, Tasks 17–26) -> Phase 3 (MCP, agent, polish, Tasks 27–38) -> optional analyzer manifest support (Task 39). Ingest hardening from the 2026-12-03 security audit (Tasks 40–44) runs before Task 24, so it sits there in document order.
 - **Prerequisites:** Node.js and pnpm, `uv`, Docker with Compose, and API keys for the chosen embedding and LLM providers in a local `.env`.
 - **Plan references:** `§n` means a section of `docs/plans/RepoLens_Plan.md`.
 - **Human steps:** a task whose Human Step is not `None` stays open until the project owner confirms it.
@@ -505,6 +505,124 @@ uv --directory backend run python ../evals/dataset.py ../evals/datasets/<python-
 
 ---
 
+### Task 40: Bounded Chunking Off the Event Loop
+- **Status:** ⏳ Pending
+- **Type:** Feature
+- **Human Step:** None
+- **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`, `docs/plans/RepoLens_Plan.md` (§6, §12)
+- **Target Files (Create/Modify):**
+  - `backend/repolens/ingest/ast_chunker.py`, `backend/repolens/ingest/markdown.py`, `backend/repolens/ingest/pipeline.py`, `backend/repolens/config.py`
+  - `backend/tests/ingest/test_ast_chunker.py`, `backend/tests/ingest/test_markdown.py`, `backend/tests/ingest/test_pipeline.py`
+- **Step-by-Step Instructions:**
+  1. Security audit 2026-12-03, finding F1. Chunking time must stay roughly linear in file size, and a slow repository must fail its own job, never stall the API.
+  2. AST chunker: find the imports a chunk uses by splitting the chunk into identifiers once and intersecting them with the file's import names, instead of one regex search per name per chunk. The chunks produced stay the same; the existing tests pass unchanged.
+  3. Markdown chunker: parse headings without a backtracking regex (match the `#` prefix, then strip the optional closing `#` run and blanks with string operations). The headings found stay the same.
+  4. Pipeline: run `chunk_files` outside the event loop, in a worker process that is terminated after a wall-clock limit (a setting). A thread is not enough, because Python and `re` work holds the GIL. A timeout fails the job with a clear error message.
+  5. Tests: a file with many distinct imports and many chunks, and a heading line with a long run of blanks, each chunked within a small time bound; a chunking timeout marks the job failed while a health request still answers.
+- **Verification:**
+```bash
+docker compose up -d --wait db
+uv --directory backend run pytest tests/ingest/test_ast_chunker.py tests/ingest/test_markdown.py tests/ingest/test_pipeline.py
+```
+
+---
+
+### Task 41: Limits for Repository Ignore Rules
+- **Status:** ⏳ Pending
+- **Type:** Feature
+- **Human Step:** None
+- **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`
+- **Target Files (Create/Modify):**
+  - `backend/repolens/ingest/walker.py`, `backend/repolens/ingest/pipeline.py`, `backend/repolens/config.py`, `backend/pyproject.toml`, `backend/uv.lock`
+  - `backend/tests/ingest/test_walker.py`, `backend/tests/ingest/test_pipeline.py`
+- **Step-by-Step Instructions:**
+  1. Security audit 2026-12-03, finding F2. A repository's `.gitignore` files are input like any other file and need the same bounds.
+  2. Cap the size of each `.gitignore` and the number and length of its patterns (settings with defaults); an ignore file over the cap fails the job with a clear message.
+  3. Match patterns with an engine that cannot backtrack: pathspec's `re2` backend (pin `google-re2` at an exact version at least a day old) or a limit on wildcards per pattern. Present both to the owner with their trade-offs and use the one the owner picks.
+  4. Run the walk in the time-limited worker from Task 40, not in a thread.
+  5. Tests: an oversized ignore file is rejected; a pattern with many wildcards against a long directory name is matched within a small time bound; existing ignore behaviour is unchanged.
+- **Verification:**
+```bash
+docker compose up -d --wait db
+uv --directory backend run pytest tests/ingest/test_walker.py tests/ingest/test_pipeline.py
+```
+
+---
+
+### Task 42: Per-Job Budget for Chunks and Embedded Tokens
+- **Status:** ⏳ Pending
+- **Type:** Feature
+- **Human Step:** None
+- **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`, `docs/plans/RepoLens_Plan.md` (§5, §12)
+- **Target Files (Create/Modify):**
+  - `backend/repolens/ingest/pipeline.py`, `backend/repolens/providers/embeddings.py`, `backend/repolens/config.py`
+  - `backend/tests/ingest/test_pipeline.py`, `backend/tests/providers/test_embeddings.py`
+- **Step-by-Step Instructions:**
+  1. Security audit 2026-12-03, finding F3. Byte and file limits do not bound the number of chunks or embedded tokens, so one job's cost and memory are unbounded.
+  2. Add settings for the most chunks and the most embedded tokens per job. Check them after chunking and before the first embedding call; over budget, fail the job with a clear message and embed nothing.
+  3. Measure the eval target repositories (Open Decision 3) and set the defaults well above them; record the measured numbers in the task report.
+  4. Hold embedding vectors in a compact form (for example `array('f')` or float32) instead of lists of Python floats, so memory per vector stays near its raw size.
+  5. Tests: a job over each budget fails before the fake embedder is called; the eval targets' sizes stay under the defaults.
+- **Verification:**
+```bash
+docker compose up -d --wait db
+uv --directory backend run pytest tests/ingest/test_pipeline.py tests/providers/test_embeddings.py
+```
+
+---
+
+### Task 43: Local API Host Check and Index Job Limit
+- **Status:** ⏳ Pending
+- **Type:** Feature
+- **Human Step:** None
+- **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`, `docs/plans/RepoLens_Plan.md` (§7 API)
+- **Target Files (Create/Modify):**
+  - `backend/repolens/main.py`, `backend/repolens/config.py`, `backend/repolens/api/repos.py`, `backend/repolens/ingest/pipeline.py`, `frontend/nginx.conf`
+  - `backend/tests/api/test_repos.py`, `backend/tests/api/test_health.py`
+  - `docker-compose.yml`, `.env.example` (only if a new variable is needed)
+- **Step-by-Step Instructions:**
+  1. Security audit 2026-12-03, findings C7-1 and C4-4. The API listens on 127.0.0.1 only, so it should answer only requests addressed to a local host name, and indexing should not run without bound.
+  2. Add `TrustedHostMiddleware` with the allowed hosts from a setting (default `localhost` and `127.0.0.1`; keep the Compose health checks working).
+  3. nginx: a `default_server` that answers `421` for any other `Host`, next to the server for the allowed names.
+  4. Reject state-changing requests whose `Sec-Fetch-Site` is `cross-site`.
+  5. Limit concurrent index jobs in the process (a setting); refuse a new job over the limit with `429`, and a second job for a URL that is already running with `409` naming the running job.
+  6. Tests: a foreign `Host` gets an error and starts no job; a cross-site request is refused; the job limit and the duplicate-URL rule hold; local requests work as before.
+- **Verification:**
+```bash
+docker compose up -d --wait db
+uv --directory backend run pytest tests/api/test_repos.py tests/api/test_health.py
+docker compose up --build --wait
+curl --silent --output /dev/null --write-out '%{http_code}\n' --header 'Host: example.com' http://127.0.0.1:8080/api/health
+```
+  The last command prints `421`. Stop the stack with `docker compose down`.
+
+---
+
+### Task 44: Ingest Hardening for Clone Size, Paths and Single Files
+- **Status:** ⏳ Pending
+- **Type:** Feature
+- **Human Step:** None
+- **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`, `docs/plans/RepoLens_Plan.md` (§12)
+- **Target Files (Create/Modify):**
+  - `backend/repolens/ingest/clone.py`, `backend/repolens/ingest/walker.py`, `backend/repolens/ingest/pipeline.py`
+  - `backend/tests/ingest/test_clone.py`, `backend/tests/ingest/test_walker.py`, `backend/tests/ingest/test_pipeline.py`
+  - `frontend/src/features/chat/CitedText.tsx`, `frontend/tests/chat/CitedText.test.tsx`
+- **Step-by-Step Instructions:**
+  1. Security audit 2026-12-03, findings C4-1, C4-3, C2-1, C6-1 and C6-2.
+  2. Clone: check the total blob size and the number of entries from the tree before checkout (`--no-checkout`, then `git ls-tree -r -l`), and reject a repository over either limit before writing files. Keep the size poll as a backstop, and run it and the temporary directory cleanup off the event loop.
+  3. Clone: also remove `SSH_ASKPASS` from git's environment and disable askpass and credential helpers, so git never asks for credentials.
+  4. Walker: skip, and count in the job's result, files whose path is not valid UTF-8 or contains control, zero-width or bidirectional characters; check the whole content for NUL, not only the first 8 KiB. One unusable file is skipped; it never fails the job.
+  5. Citation tooltip: show invisible and control characters in paths visibly.
+  6. Tests for each rule, with the repositories built by `git_fixtures.py`.
+- **Verification:**
+```bash
+docker compose up -d --wait db
+uv --directory backend run pytest tests/ingest/test_clone.py tests/ingest/test_walker.py tests/ingest/test_pipeline.py
+pnpm run test
+```
+
+---
+
 ### Task 24: Generation Metrics and Judge Calibration
 - **Status:** ⏳ Pending
 - **Type:** Feature
@@ -841,6 +959,11 @@ Task 16 ──► Task 19 (FTS + RRF) ──► Task 20 (Reranker)
 Task 10 ──► Task 21 (Metrics + schema) ──► Tasks 22, 23 (Golden datasets)
 Tasks 13, 21 ──► Task 24 (Judge)
 Tasks 18, 20, 22, 23, 24 ──► Task 25 (Runner + report) ──► Task 26 (CI gate)
+
+Ingest hardening (security audit 2026-12-03; placed before Task 24 in document order)
+Task 18 ──► Task 40 (Bounded chunking) ──► Task 41 (Ignore rule limits) ──► Task 44 (Clone, paths, files)
+Task 40 ──► Task 42 (Job budget)
+Task 16 ──► Task 43 (Host check + job limit)
 
 Phase 3: MCP, agent, polish
 Tasks 13, 19 ──► Task 27 (MCP)
