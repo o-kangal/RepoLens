@@ -6,7 +6,12 @@ minimumReleaseAgeStrict: true
 packages:
   - frontend
 
+# Floors for transitive dependencies with advisories. The ranges eslint and typescript-eslint ask
+# for still allow vulnerable versions, and a Dependabot PR re-resolved cross-spawn back to one
+# (7.0.6 while 7.1.x was under a week old), so without these its PRs can undo a fix. Keep each at the newest
+# release that is a day old; drop one once every dependent asks for a patched range.
 overrides:
-  # minimatch advisories (GHSA-g3hv-75wg-m249 and later ones) are patched only in 11.x, while
-  # ESLint 10 still asks for ^10. Keep this at the newest 11.x that is a day old.
-  minimatch: 11.0.9
+  # GHSA-ghv9-86vm-4v8m: patched in 7.1.0; eslint asks for ^7.0.6.
+  cross-spawn: 7.1.2
+  # GHSA-g3hv-75wg-m249 and later advisories up to 11.0.7; eslint asks for ^11.0.5.
+  minimatch: 11.0.10

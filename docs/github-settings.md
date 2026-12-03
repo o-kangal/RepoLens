@@ -54,3 +54,4 @@ Every commit also records your email address, which is visible on a public repos
 | Private vulnerability reporting | 2026-11-05 |
 | Secret scanning and push protection | 2026-11-05 |
 | Workflow approval for first-time and external contributors | 2026-11-05 |
+| `main` ruleset: pull requests, required checks, CodeQL (`apply-github-settings.sh`) | 2026-12-03 |
