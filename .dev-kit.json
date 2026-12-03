@@ -1,11 +1,18 @@
 {
-  "version": "0.2.0",
+  "version": "0.5.0",
   "modules": [
+    "compose",
+    "python",
+    "security",
     "ts"
   ],
   "vars": {
+    "COMPOSE_FILE": "docker-compose.yml",
     "DESCRIPTION": "Code-aware RAG that answers questions about a codebase with exact file and line citations, and proves its retrieval quality with an eval suite in CI.",
+    "DOCKER_DIRS": "backend frontend",
     "NAME": "RepoLens",
+    "PYDANTIC": "true",
+    "PY_DIR": "backend",
     "REPO": "o-kangal/RepoLens",
     "TS_DIR": "frontend"
   },

@@ -1,0 +1,11 @@
+# Grype, the image scan in CI's `docker` job: it fails on high or critical vulnerabilities that
+# have a fixed version. The usual fix is a newer base image or package (docs/recipes.md, "Docker
+# images"). A finding that can't be fixed yet is accepted here, one rule per finding, each with a
+# reason that starts with the date it is reviewed again; CI fails once that date has passed:
+#
+#   ignore:
+#     - vulnerability: CVE-2026-12345
+#       package:
+#         name: libexample
+#       reason: "until 2027-01-31: only reachable through the admin CLI, which the image doesn't ship"
+ignore: []

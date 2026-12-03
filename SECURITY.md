@@ -26,4 +26,5 @@ Only the latest release (and `main`) receives security fixes.
 
 ## For maintainers
 
-Checks that run on every change: gitleaks (`gitleaks git --config .gitleaks.toml`), CodeQL, `pnpm audit`.
+Checks that run on every change: gitleaks (`gitleaks git --config .gitleaks.toml`), zizmor over the workflows, CodeQL, `pnpm audit`, `pip-audit`.
+Every image CI builds is scanned with Grype (`.grype.yaml`).

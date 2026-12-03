@@ -1,7 +1,11 @@
+# pnpm settings. A dependency version must be a day old; an explicit setting makes a too-new
+# version fail the install instead of being added to minimumReleaseAgeExclude without a word.
+minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
+
 packages:
   - frontend
-# Never add release-age exclusions automatically; pick a version old enough instead.
-minimumReleaseAgeStrict: true
+
 overrides:
   # minimatch advisories (GHSA-g3hv-75wg-m249 and later ones) are patched only in 11.x, while
   # ESLint 10 still asks for ^10. Keep this at the newest 11.x that is a day old.

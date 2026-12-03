@@ -4,12 +4,18 @@ Thank you for helping! Bug reports, ideas and pull requests are all welcome. For
 
 ## Getting started
 
-Install Node.js 24+ and pnpm (the version in `packageManager` of `package.json`; `corepack enable` picks it up), then:
+```bash
+git clone https://github.com/o-kangal/RepoLens.git
+```
+
+Install Node.js 26+ and pnpm (the version in `packageManager` of `package.json`; `corepack enable` picks it up), then:
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm dev
 ```
+
+Install [uv](https://docs.astral.sh/uv/), then run `uv --directory backend sync --locked`; uv installs the Python version `pyproject.toml` asks for.
 
 ## Before you open a pull request
 

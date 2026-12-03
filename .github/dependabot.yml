@@ -12,43 +12,46 @@ updates:
       actions:
         patterns: ['*']
 
-  - package-ecosystem: npm
-    directory: /
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      npm-minor-and-patch:
-        update-types: [minor, patch]
-    open-pull-requests-limit: 5
-
-  # Base image tags and their digests, in the Dockerfiles and in docker-compose.yml.
   - package-ecosystem: docker
-    directories: [/backend, /frontend]
+    directories: ["/backend","/frontend"]
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
-    # Stay on the runtime lines the project targets: Python 3.12, Node.js 24 LTS and nginx stable
-    # (even minor versions). Moving to a new line is a deliberate change, not a weekly bump.
+    # A new major of a base image, or a new minor where the minor is the release line (Python
+    # 3.x, nginx stable vs. mainline), is a migration: move it by hand, in step with CI and the
+    # code. Add an entry here for other release-line images.
     ignore:
-      - dependency-name: python
-        update-types: [version-update:semver-major, version-update:semver-minor]
-      - dependency-name: node
+      - dependency-name: '*'
         update-types: [version-update:semver-major]
-      - dependency-name: nginxinc/nginx-unprivileged
-        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: python
+        update-types: [version-update:semver-minor]
+      - dependency-name: nginx
+        update-types: [version-update:semver-minor]
     groups:
-      docker-images:
+      docker:
         patterns: ['*']
 
+  # The images the Compose file runs as they are (`image:`). Dockerfiles' `FROM` lines are the
+  # `docker` entry's, through DOCKER_DIRS.
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
+    # As for the `docker` entry: a major, or a minor where the minor is the release line (Python,
+    # nginx stable), is a migration to make by hand.
+    ignore:
+      - dependency-name: '*'
+        update-types: [version-update:semver-major]
+      - dependency-name: python
+        update-types: [version-update:semver-minor]
+      - dependency-name: nginx
+        update-types: [version-update:semver-minor]
+    groups:
+      compose:
+        patterns: ['*']
 
   - package-ecosystem: uv
     directory: /backend
@@ -58,5 +61,24 @@ updates:
       default-days: 7
     groups:
       python-minor-and-patch:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # @types/node follows the Node major in the workflows; move both together
+      # (docs/recipes.md, "Moving to a new Node major").
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
+      # typescript-eslint supports TypeScript up to 6.0.x for now; lift this when it supports 7.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+    groups:
+      npm-minor-and-patch:
         update-types: [minor, patch]
     open-pull-requests-limit: 5

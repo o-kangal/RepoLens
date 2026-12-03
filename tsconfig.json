@@ -22,5 +22,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["frontend/src", "frontend/tests", "frontend/*.config.ts"]
+  "include": ["frontend/src", "frontend/tests", "frontend/*.config.ts"],
+  "exclude": ["frontend/tests/fixtures"]
 }

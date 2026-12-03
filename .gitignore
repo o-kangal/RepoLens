@@ -4,6 +4,7 @@ node_modules/
 # Python
 .venv/
 __pycache__/
+*.py[cod]
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
@@ -19,6 +20,8 @@ coverage/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 
 # Logs
 *.log
