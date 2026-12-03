@@ -3,5 +3,6 @@ packages:
 # Never add release-age exclusions automatically; pick a version old enough instead.
 minimumReleaseAgeStrict: true
 overrides:
-  # GHSA-g3hv-75wg-m249 is patched only in 11.0.1+, while ESLint 10 still asks for ^10.
-  minimatch: 11.0.4
+  # minimatch advisories (GHSA-g3hv-75wg-m249 and later ones) are patched only in 11.x, while
+  # ESLint 10 still asks for ^10. Keep this at the newest 11.x that is a day old.
+  minimatch: 11.0.9
