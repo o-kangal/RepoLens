@@ -5,9 +5,17 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  // backend/tests/fixtures holds source files the chunkers read as data, some invalid on purpose.
+  // Build output, local tool state (`.wrangler`, a Python `.venv`) and test fixtures, which are
+  // data and may be invalid on purpose.
   {
-    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', '**/.venv/**', 'backend/tests/fixtures/**'],
+    ignores: [
+      '**/dist/**',
+      '**/node_modules/**',
+      '**/coverage/**',
+      '**/.wrangler/**',
+      '**/.venv/**',
+      '**/tests/fixtures/**',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,

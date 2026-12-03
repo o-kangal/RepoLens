@@ -1,6 +1,6 @@
 # AGENTS.md - Engineering Constraints & Agent Context
 
-<!-- Created from dev-kit 0.1.0. Agents may not edit this file (.claude/settings.json); change it yourself. -->
+<!-- Created from dev-kit 0.1.0, updated to 0.5.0. Agents may not edit this file (.claude/settings.json); change it yourself. -->
 
 ## System & Architecture Overview
 - **Product:** RepoLens — Code-aware RAG that answers questions about a codebase with exact file and line citations, and proves its retrieval quality with an eval suite in CI.
@@ -48,8 +48,9 @@ Always run these commands from the repository root:
 - **Python Tests:** `uv --directory backend run pytest`
 - **Python Dependency Audit:** `uv --directory backend run pip-audit`
 - **Database:** `docker compose up -d --wait db`
-
-The commands above start working once Tasks 1–3 have created the tooling.
+- **Compose Check:** `docker compose --env-file .env.example config --quiet` (CI also rejects ports beyond `127.0.0.1` and `env_file`)
+- **Compose Build:** `docker compose build --pull`
+- **Compose Run:** `docker compose up --build --wait`, stopped with `docker compose down` (never `-v`: it deletes the volumes and their data)
 
 ---
 
@@ -65,15 +66,26 @@ The commands above start working once Tasks 1–3 have created the tooling.
 ## Hard Guardrails (Agent Prohibitions)
 
 - **DO NOT** use TypeScript `any`. Use precise types, or `unknown` with type guards.
-- **DO NOT** install dependencies with `pnpm add` (denied in `.claude/settings.json`). Write them into `package.json` by hand at an exact version (`npm view <pkg> version`), then run `pnpm install`.
+- **DO NOT** install dependencies with `pnpm add` (denied in `.claude/settings.json`). Write them into `package.json` by hand at an exact version published at least a day ago (`npm view <pkg> time`; CI rejects newer ones), then run `pnpm install`.
+- **DO NOT** publish a Compose port beyond `127.0.0.1` or use `env_file` (CI fails on both). Pass a service only the variables it reads under `environment:`, and add each new one to `.env.example` with a placeholder.
+- **DO NOT** pin an image by tag alone, in the Compose file or a Dockerfile. Use the exact tag plus the index digest (`docs/recipes.md`, "Docker images").
 - **DO NOT** pin a GitHub Action by tag. Pin it to a full commit SHA with the tag in a comment; Dependabot keeps the pins current.
 - **DO NOT** add a third-party GitHub Action without telling the owner. GitHub blocks it until the owner lists it under `project.actions` in `.dev-kit.json` and applies `docs/github-settings.md`.
 - **DO NOT** commit secrets, tokens or `.env` files. gitleaks runs on every push.
+- **DO NOT** load the whole `.env` in tests, fixtures or migrations. Read only the variable that piece needs, so real keys never reach the test process. CI has no `.env`, so such a leak passes there and only shows on machines that hold keys.
 - **DO NOT** invent facts in content, docs or metadata (names, dates, numbers, links). Ask instead.
 - **DO NOT** weaken a check to make it pass (skipped tests, `eslint-disable`, lowered CI thresholds) without saying so in the report.
-- **DO NOT** install Python packages with `uv add` or `uv pip install` (denied). Write them into `backend/pyproject.toml` by hand at an exact version, then run `uv lock`.
+- **DO NOT** install Python packages with `uv add` or `uv pip install` (denied). Write them into `backend/pyproject.toml` by hand at an exact version published at least a day ago (`exclude-newer` rejects newer ones), then run `uv lock`.
 - **DO NOT** commit or reference `docs/private/`. It holds personal notes and stays out of the public repository.
 - **DO NOT** call real embedding, LLM or reranker APIs from unit tests. Use the fakes; real calls belong to evals.
+
+---
+
+## Testing Conventions
+
+- Test inputs that are files of the project's own languages (some invalid on purpose) live in `tests/fixtures/` (`backend/tests/fixtures/`). Linters and type checkers skip that folder; tests read the files as data.
+- A test that covers every member of a shared list (formats, locales, roles) loops over the exported constant, not a hand-written copy, so a new member is tested automatically.
+- An expected value changed on purpose (a count, a snapshot) is named in the task report with its reason.
 
 ---
 
@@ -105,4 +117,4 @@ Tasks come from `TASKS.md`, one at a time (the `next-task` skill runs this loop)
 2. **Plan & Boundary Check:** List the files you'll touch; stay inside the task's Target Files; check the invariants above.
 3. **Implementation:** Clean, minimal code. No dead code, no premature abstractions. Tests for the rules the task names.
 4. **Verification:** Run the task's Verification commands, then the repo-wide checks above. Zero errors, zero new warnings.
-5. **Report & Commit:** Mark the task completed in TASKS.md, report, propose a conventional commit message and wait for approval before committing and pushing.
+5. **Report & Commit:** Mark the task completed in TASKS.md, report, propose a conventional commit message and wait for approval before committing. The task's branch then goes to `main` through a pull request that the owner squash-merges once CI passes.

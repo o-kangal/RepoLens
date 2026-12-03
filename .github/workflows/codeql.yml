@@ -1,4 +1,4 @@
-# CodeQL code scanning on every push, pull request and weekly.
+# CodeQL code scanning on every push, pull request and weekly, or by hand.
 name: CodeQL
 
 on:
@@ -7,6 +7,9 @@ on:
   pull_request:
   schedule:
     - cron: '23 4 * * 1'
+  # Once by hand after the repository goes public: the main ruleset blocks pull requests until
+  # CodeQL has results for main.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -37,17 +40,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [actions, javascript-typescript, python]
+        language: [actions, python, javascript-typescript]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           # These languages are extracted from source; none needs a build.
           build-mode: none
           queries: security-extended
-      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}

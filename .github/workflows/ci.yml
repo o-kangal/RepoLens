@@ -27,7 +27,9 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          # Dependabot doesn't change this: keep it in step with `engines` in package.json and the
+          # other workflows (docs/recipes.md, "Moving to a new Node major").
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
@@ -64,10 +66,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
-          # Keep in step with the uv image in backend/Dockerfile, which Dependabot updates.
-          version: 0.13.9
+          # Dependabot doesn't change this: keep it in step with the uv you use locally
+          # (`uv --version`) and with any uv image in a Dockerfile.
+          version: 0.13.12
           working-directory: backend
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -77,6 +80,69 @@ jobs:
       - run: uv run mypy repolens ../evals
       - run: uv run pytest
       - run: uv run pip-audit
+
+  docker:
+    name: Docker images (Compose rules, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # `docker compose` reads COMPOSE_FILE. `.env` is never committed, so every step takes the
+    # variables from `.env.example`.
+    env:
+      COMPOSE_FILE: docker-compose.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compose file is valid
+        run: docker compose --env-file .env.example config --quiet
+      # Services stay on this machine unless a port is opened on purpose, and each one gets only the
+      # variables it reads (`environment:`), never a whole env file with every secret in it.
+      - name: Ports only on 127.0.0.1, no env_file
+        run: |
+          config=$(docker compose --env-file .env.example config --format json --no-env-resolution)
+          open=$(jq -r '.services | to_entries[] | .key as $name | (.value.ports // [])[]
+            | select((.host_ip // "") | IN("127.0.0.1", "::1") | not)
+            | "\($name): \(.published // "any"):\(.target) on \(.host_ip // "every interface")"' <<<"$config")
+          if [ -n "$open" ]; then echo "::error::Ports published beyond localhost (bind them to 127.0.0.1):"; echo "$open"; exit 1; fi
+          files=$(jq -r '.services | to_entries[] | select(.value.env_file != null) | .key' <<<"$config")
+          if [ -n "$files" ]; then echo "::error::Services with env_file (list the variables under environment: instead):"; echo "$files"; exit 1; fi
+      # Builds every image from the context Compose gives it, so a Dependabot base-image update is
+      # tested before it is merged.
+      - name: docker compose build
+        run: |
+          docker compose --env-file .env.example build --pull
+          # The images Compose built: its own name for each service with `build:`, unless `image:` names it.
+          docker compose --env-file .env.example config --format json \
+            | jq -r '.name as $project | .services | to_entries[] | select(.value.build) | .value.image // "\($project)-\(.key)"' \
+            | sort -u > "$RUNNER_TEMP/images"
+      # Known vulnerabilities in every image built above, from the OS packages to the language
+      # dependencies. Fails on high or critical ones that have a fix; accepted findings are listed
+      # in .grype.yaml, each until a date (docs/recipes.md, "Docker images"). Grype reads the saved
+      # image, so it never gets the Docker socket.
+      - name: Scan images (Grype)
+        run: |
+          today=$(date -u +%F)
+          config=$(grep -vE '^\s*#' .grype.yaml || true)
+          rules=$(grep -cE '^  - ' <<<"$config" || true)
+          dates=$(grep -oE '^ +reason: "until [0-9]{4}-[0-9]{2}-[0-9]{2}:' <<<"$config" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || true)
+          if [ "$rules" != "$(grep -c . <<<"$dates" || true)" ]; then
+            echo "::error::Every rule in .grype.yaml needs a reason that starts with \"until YYYY-MM-DD:\""; exit 1
+          fi
+          for date in $dates; do
+            if [[ "$date" < "$today" ]]; then echo "::error::A rule in .grype.yaml expired on $date: fix the finding, or review it and set a new date"; exit 1; fi
+          done
+          mkdir -p "$RUNNER_TEMP/grype-db"
+          status=0
+          while read -r image; do
+            echo "::group::$image"
+            docker save "$image" -o "$RUNNER_TEMP/image.tar"
+            docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" -v "$PWD/.grype.yaml:/grype.yaml:ro" \
+              -v "$RUNNER_TEMP/grype-db:/db" -e GRYPE_DB_CACHE_DIR=/db \
+              docker.io/anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c \
+              docker-archive:/image.tar --config /grype.yaml --only-fixed --fail-on high || status=1
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/images"
+          exit "$status"
 
   security:
     name: Secret scan (gitleaks)
@@ -94,3 +160,20 @@ jobs:
           -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
           docker.io/zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git --config .gitleaks.toml --redact --verbose --exit-code 1 .
+
+  workflows:
+    name: Workflow audit (zizmor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Template injection, excessive permissions, unpinned actions and other workflow risks.
+      # Offline and without a token, so the audits that query GitHub are skipped. A finding that
+      # is accepted gets an inline `# zizmor: ignore[<audit>]` with the reason (docs/recipes.md).
+      - name: zizmor
+        run: >
+          docker run --rm -v "$PWD:/repo:ro" -w /repo
+          ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+          --offline --format=plain .
