@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from repolens.ingest.pipeline import MAX_CHUNKS, MAX_EMBEDDED_TOKENS
 from repolens.ingest.walker import (
     MAX_IGNORE_BYTES,
     MAX_IGNORE_PATTERN_CHARS,
@@ -28,6 +29,10 @@ class Settings(BaseSettings):
     ignore_max_patterns: int = Field(default=MAX_IGNORE_PATTERNS, gt=0)
     ignore_pattern_max_chars: int = Field(default=MAX_IGNORE_PATTERN_CHARS, gt=0)
     """Limits for each ``.gitignore`` in an indexed repository; one over a limit fails the job."""
+    max_chunks_per_job: int = Field(default=MAX_CHUNKS, gt=0)
+    max_embedded_tokens_per_job: int = Field(default=MAX_EMBEDDED_TOKENS, gt=0)
+    """Budget per indexing job: chunks of all strategies, and tokens of the new chunk contents
+    sent to the embedder. A job over either fails before anything is embedded."""
 
     llm_provider: Literal["anthropic", "openai", "azure_openai"] = "anthropic"
     llm_model: str | None = None

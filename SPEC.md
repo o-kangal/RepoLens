@@ -21,7 +21,7 @@ Code-aware RAG that answers questions about a codebase with exact file and line 
 - **Trigger:** a user submits a repository URL and ref in the UI or through `POST /api/repos`.
 - **Steps:** validate the URL, shallow-clone, walk the files, chunk with each strategy, embed, store.
 - **Result:** the repository is searchable; the UI shows progress and chunk counts per strategy.
-- **Edge cases:** a rejected URL, a repository over the size or file-count limits, and an indexing failure, which ends in a failed status and removes the temporary clone.
+- **Edge cases:** a rejected URL, a repository over the size, file-count, ignore-file, time or per-job chunk and token limits, and an indexing failure, which ends in a failed status and removes the temporary clone. A job over its chunk or token budget embeds nothing.
 
 ### 3.2 Ask a question
 - **Trigger:** a user asks a question about an indexed repository.
@@ -40,7 +40,7 @@ Code-aware RAG that answers questions about a codebase with exact file and line 
 - **Result:** a results table; in CI, a failed check when recall@5 or faithfulness falls below `evals/thresholds.yaml`.
 
 ## 4. Business Rules
-1. Ingestion accepts only `https://github.com/...` URLs, uses a shallow clone in a temporary directory, enforces size and file-count limits, skips binaries and files over 1 MB, and never executes repository code.
+1. Ingestion accepts only `https://github.com/...` URLs, uses a shallow clone in a temporary directory, enforces size and file-count limits, skips binaries and files over 1 MB, and never executes repository code. Each `.gitignore` is bounded in size, pattern count and pattern length and matched in linear time (RE2), and invalid ignore lines are skipped as git skips them. Walking and chunking run in a worker process with a wall-clock limit. Each job has a budget for chunks (default 25,000) and for tokens sent to the embedder (default 5 million), checked before the first embedding call.
 2. Naive chunks use a window of about 400 tokens with 15% overlap, split on line boundaries.
 3. AST chunks are one per function, method or class, each with a context header (path, symbol, imports). Nodes over about 800 tokens are split on child statements, nodes under about 40 tokens are merged with siblings, and top-level code forms module chunks, one per contiguous run of lines, so every chunk's line range matches its content. The AST strategy chunks Markdown files by their heading sections, as the Markdown strategy does, so it covers the same files as the naive strategy.
 4. Markdown chunks split on `##` and `###` and keep the heading path as a header.

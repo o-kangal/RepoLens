@@ -3,6 +3,7 @@ import os
 import tempfile
 import time
 import uuid
+from array import array
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
@@ -24,6 +25,9 @@ from repolens.ingest.clone import (
 from repolens.ingest.pipeline import (
     INTERNAL_ERROR_MESSAGE,
     INTERRUPTED_MESSAGE,
+    MAX_CHUNKS,
+    MAX_EMBEDDED_TOKENS,
+    BudgetExceededError,
     Clone,
     IngestLimits,
     IngestResult,
@@ -464,3 +468,101 @@ async def test_walking_the_files_is_time_limited_too(
     found = repository_status(sessions, repo_id)
     assert found is not None
     assert found.error == "walking files took longer than 0.01 seconds"
+
+
+async def test_a_job_over_the_chunk_budget_fails_before_embedding(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    clone, _ = local_clone(write_tree(tmp_path, FILES), "abc123")
+    repo_id = register_repository(sessions, URL, None)
+    embedder = FakeEmbedder()
+
+    with pytest.raises(BudgetExceededError):
+        await index_repository(
+            repo_id,
+            embedder=embedder,
+            session_factory=sessions,
+            limits=IngestLimits(worker_timeout=30.0, max_chunks=6),
+            clone=clone,
+        )
+
+    assert embedder.calls == []
+    found = repository_status(sessions, repo_id)
+    assert found is not None
+    assert (found.status, found.error) == (
+        RepoStatus.FAILED,
+        "repository has 7 chunks, more than the 6 allowed per job",
+    )
+    assert count(sessions, ChunkRow) == 0
+
+
+async def test_a_job_over_the_token_budget_fails_before_embedding(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    clone, _ = local_clone(write_tree(tmp_path, FILES), "abc123")
+    repo_id = register_repository(sessions, URL, None)
+    embedder = FakeEmbedder()
+
+    with pytest.raises(BudgetExceededError, match=r"^repository needs \d+ tokens embedded, more "):
+        await index_repository(
+            repo_id,
+            embedder=embedder,
+            session_factory=sessions,
+            limits=IngestLimits(worker_timeout=30.0, max_embedded_tokens=10),
+            clone=clone,
+        )
+
+    assert embedder.calls == []
+    found = repository_status(sessions, repo_id)
+    assert found is not None
+    assert found.status is RepoStatus.FAILED
+    assert found.error is not None
+    assert found.error.endswith("more than the 10 allowed per job")
+
+
+async def test_stored_embeddings_do_not_count_against_the_token_budget(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    clone, _ = local_clone(write_tree(tmp_path, FILES), "abc123")
+    await ingest(sessions, clone)
+    embedder = FakeEmbedder()
+    repo_id = register_repository(sessions, URL, None)
+
+    result = await index_repository(
+        repo_id,
+        embedder=embedder,
+        session_factory=sessions,
+        limits=IngestLimits(worker_timeout=30.0, max_embedded_tokens=1),
+        clone=clone,
+    )
+
+    assert result.embedded == 0
+    assert [text for call in embedder.calls for text in call] == []
+
+
+async def test_vectors_are_stored_with_their_float32_values(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    clone, _ = local_clone(write_tree(tmp_path, FILES), "abc123")
+    embedder = FakeEmbedder()
+
+    await ingest(sessions, clone, embedder)
+
+    expected = await embedder.embed_documents([text for call in embedder.calls for text in call])
+    with sessions() as session:
+        stored = {
+            content: array("f", vector)
+            for content, vector in session.execute(select(ChunkRow.content, ChunkRow.embedding))
+            if vector is not None
+        }
+    assert stored == dict(zip(embedder.calls[0], expected, strict=True))
+
+
+def test_the_eval_targets_fit_well_within_the_default_budget() -> None:
+    # Measured on 2026-12-17 with the walker and chunkers at the commits of Open Decision 3:
+    # chunks of all strategies, and tokens of their distinct contents.
+    measured = {"h3 v2.0.8": (4_551, 1_270_733), "Starlette 1.10.0": (2_939, 622_404)}
+
+    for chunks, tokens in measured.values():
+        assert chunks * 4 < MAX_CHUNKS
+        assert tokens * 3 < MAX_EMBEDDED_TOKENS
