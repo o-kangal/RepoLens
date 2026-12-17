@@ -7,14 +7,22 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, sessionmaker
 
-from repolens.api.deps import get_clone, get_embedder, get_ingest_limits, get_session_factory
+from repolens.api.deps import (
+    get_clone,
+    get_embedder,
+    get_index_jobs,
+    get_ingest_limits,
+    get_session_factory,
+)
 from repolens.db.models import RepoStatus
 from repolens.ingest.chunk import Strategy
 from repolens.ingest.clone import InvalidRepositoryError
 from repolens.ingest.pipeline import (
     Clone,
+    DuplicateJobError,
+    IndexJobs,
     IngestLimits,
-    register_repository,
+    JobLimitError,
     repository_status,
     run_index_job,
 )
@@ -55,17 +63,23 @@ def request_indexing(
     embedder: Annotated[Embedder, Depends(get_embedder)],
     clone: Annotated[Clone, Depends(get_clone)],
     limits: Annotated[IngestLimits, Depends(get_ingest_limits)],
+    jobs: Annotated[IndexJobs, Depends(get_index_jobs)],
 ) -> IndexAccepted:
     try:
-        repo_id = register_repository(session_factory, body.url, body.ref)
+        repo_id = jobs.start(session_factory, body.url, body.ref)
     except InvalidRepositoryError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except DuplicateJobError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except JobLimitError as exc:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc)) from exc
     background_tasks.add_task(
         run_index_job,
         repo_id,
         embedder=embedder,
         session_factory=session_factory,
         limits=limits,
+        jobs=jobs,
         clone=clone,
     )
     return IndexAccepted(repo_id=repo_id, status=RepoStatus.RUNNING)

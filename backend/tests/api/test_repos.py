@@ -10,15 +10,18 @@ from pydantic import SecretStr
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from repolens.api.deps import get_clone, get_embedder
+from repolens.api.deps import get_clone, get_embedder, get_index_jobs
 from repolens.config import Settings
 from repolens.db.models import Repo, RepoStatus
-from repolens.ingest.clone import Checkout, CloneError, GitHubRepository
-from repolens.ingest.pipeline import INTERRUPTED_MESSAGE
+from repolens.ingest.clone import Checkout, CloneError, GitHubRepository, InvalidRepositoryError
+from repolens.ingest.pipeline import INTERRUPTED_MESSAGE, IndexJobs
 from repolens.main import create_app
 from repolens.providers.embeddings import FakeEmbedder
 
 URL = "https://github.com/acme/app"
+
+LOCAL = "http://localhost"
+"""TestClient sends Host: testserver by default, which the API refuses."""
 
 
 @pytest.fixture
@@ -69,7 +72,7 @@ def recording_clone(tree: Path, sessions: sessionmaker[Session]) -> RecordingClo
 def client(app: FastAPI, recording_clone: RecordingClone) -> Iterator[TestClient]:
     app.dependency_overrides[get_embedder] = FakeEmbedder
     app.dependency_overrides[get_clone] = lambda: recording_clone
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         yield test_client
 
 
@@ -161,7 +164,7 @@ def test_malformed_repository_id_is_rejected(client: TestClient) -> None:
 def test_indexing_needs_an_embedding_provider(
     app: FastAPI, sessions: sessionmaker[Session]
 ) -> None:
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         response = test_client.post("/api/repos", json={"url": URL})
 
     assert response.status_code == 503
@@ -178,7 +181,88 @@ def test_startup_fails_jobs_a_previous_process_left_running(
         session.flush()
         stale_id = stale.id
 
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         status = test_client.get(f"/api/repos/{stale_id}").json()
 
     assert (status["status"], status["error"]) == ("failed", INTERRUPTED_MESSAGE)
+
+
+def test_a_foreign_host_starts_no_job(client: TestClient, sessions: sessionmaker[Session]) -> None:
+    response = client.post("/api/repos", json={"url": URL}, headers={"Host": "attacker.example"})
+
+    assert response.status_code == 400
+    assert repo_count(sessions) == 0
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_cross_site_state_changes_are_refused(
+    client: TestClient, sessions: sessionmaker[Session], method: str
+) -> None:
+    response = client.request(
+        method, "/api/repos", json={"url": URL}, headers={"Sec-Fetch-Site": "cross-site"}
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "cross-site requests are refused"}
+    assert repo_count(sessions) == 0
+
+
+@pytest.mark.parametrize("site", ["same-origin", "same-site", "none"])
+def test_requests_from_the_app_itself_are_accepted(client: TestClient, site: str) -> None:
+    response = client.post("/api/repos", json={"url": URL}, headers={"Sec-Fetch-Site": site})
+
+    assert response.status_code == 202
+
+
+def test_a_second_job_for_a_running_url_is_a_conflict_naming_it(
+    app: FastAPI, client: TestClient, sessions: sessionmaker[Session]
+) -> None:
+    jobs = IndexJobs(limit=2)
+    running = jobs.start(sessions, URL, None)
+    app.dependency_overrides[get_index_jobs] = lambda: jobs
+
+    response = client.post("/api/repos", json={"url": URL + ".git", "ref": "dev"})
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": f"{URL} is already being indexed by job {running}"}
+    assert repo_count(sessions) == 1
+
+
+def test_jobs_over_the_limit_are_refused(
+    app: FastAPI, client: TestClient, sessions: sessionmaker[Session]
+) -> None:
+    jobs = IndexJobs(limit=1)
+    jobs.start(sessions, "https://github.com/acme/other", None)
+    app.dependency_overrides[get_index_jobs] = lambda: jobs
+
+    response = client.post("/api/repos", json={"url": URL})
+
+    assert response.status_code == 429
+    assert response.json() == {
+        "detail": "1 index jobs are already running; try again when one finishes"
+    }
+    assert repo_count(sessions) == 1
+
+
+def test_a_finished_or_failed_job_frees_its_slot(
+    app: FastAPI, client: TestClient, sessions: sessionmaker[Session]
+) -> None:
+    jobs = IndexJobs(limit=1)
+    app.dependency_overrides[get_index_jobs] = lambda: jobs
+
+    assert client.post("/api/repos", json={"url": URL}).status_code == 202
+    assert client.post("/api/repos", json={"url": URL}).status_code == 202
+    app.dependency_overrides[get_clone] = lambda: broken_clone
+    assert client.post("/api/repos", json={"url": URL}).status_code == 202
+    assert client.post("/api/repos", json={"url": URL}).status_code == 202
+    # The second successful index of the same commit replaces the first; the failed ones stay.
+    assert repo_count(sessions) == 3
+
+
+def test_a_rejected_url_takes_no_slot(sessions: sessionmaker[Session]) -> None:
+    jobs = IndexJobs(limit=1)
+
+    with pytest.raises(InvalidRepositoryError):
+        jobs.start(sessions, "https://gitlab.com/acme/app", None)
+
+    assert jobs.start(sessions, URL, None) is not None

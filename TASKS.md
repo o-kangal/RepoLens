@@ -575,7 +575,7 @@ uv --directory backend run pytest tests/ingest/test_pipeline.py tests/providers/
 ---
 
 ### Task 43: Local API Host Check and Index Job Limit
-- **Status:** ⏳ Pending
+- **Status:** ✅ Completed (2026-12-17)
 - **Type:** Feature
 - **Human Step:** None
 - **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`, `docs/plans/RepoLens_Plan.md` (§7 API)

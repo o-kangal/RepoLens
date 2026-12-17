@@ -17,6 +17,9 @@ from tests.retrieval.seed import QueryEmbedder, add_chunk, add_repo, vector
 
 QUERY = "where is the user loaded?"
 
+LOCAL = "http://localhost"
+"""TestClient sends Host: testserver by default, which the API refuses."""
+
 
 @pytest.fixture
 def sessions(engine: Engine) -> sessionmaker[Session]:
@@ -31,7 +34,7 @@ def app(engine: Engine, scratch_url: str) -> FastAPI:
 @pytest.fixture
 def client(app: FastAPI) -> Iterator[TestClient]:
     app.dependency_overrides[get_embedder] = lambda: QueryEmbedder({QUERY: vector((0, 1.0))})
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         yield test_client
 
 
@@ -144,7 +147,7 @@ def test_index_of_another_model_is_a_conflict(
 
 
 def test_search_needs_an_embedding_provider(app: FastAPI) -> None:
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         response = test_client.post(
             "/api/search", json={"repo_id": str(uuid.uuid4()), "query": QUERY}
         )

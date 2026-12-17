@@ -7,6 +7,7 @@ A repository row exists from the moment indexing is requested, with status ``run
 import asyncio
 import logging
 import multiprocessing
+import threading
 import traceback
 import uuid
 from array import array
@@ -123,15 +124,68 @@ def register_repository(
         return repo.id
 
 
+class JobLimitError(Exception):
+    """As many index jobs as allowed are already running in this process."""
+
+
+class DuplicateJobError(Exception):
+    """An index job for the same repository is already running."""
+
+    def __init__(self, url: str, running: uuid.UUID) -> None:
+        super().__init__(f"{url} is already being indexed by job {running}")
+        self.running = running
+
+
+class IndexJobs:
+    """The index jobs running in this process: at most ``limit`` at once, one per repository.
+
+    Requests are handled in a thread pool and jobs finish on the event loop, so a lock guards
+    the registry. Jobs left running by an earlier process are failed at startup, so this
+    process's registry covers every running job.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._lock = threading.Lock()
+        self._running: dict[str, uuid.UUID] = {}
+
+    def start(self, session_factory: sessionmaker[Session], url: str, ref: str | None) -> uuid.UUID:
+        """Register a repository as running and reserve a job slot for it.
+
+        Raises ``InvalidRepositoryError``, ``DuplicateJobError`` or ``JobLimitError`` before
+        anything is stored.
+        """
+        repository = parse_github_url(url)
+        with self._lock:
+            running = self._running.get(repository.url)
+            if running is not None:
+                raise DuplicateJobError(repository.url, running)
+            if len(self._running) >= self._limit:
+                raise JobLimitError(
+                    f"{self._limit} index jobs are already running; try again when one finishes"
+                )
+            repo_id = register_repository(session_factory, url, ref)
+            self._running[repository.url] = repo_id
+            return repo_id
+
+    def finish(self, repo_id: uuid.UUID) -> None:
+        with self._lock:
+            self._running = {url: job for url, job in self._running.items() if job != repo_id}
+
+
 async def run_index_job(
     repo_id: uuid.UUID,
     *,
     embedder: Embedder,
     session_factory: sessionmaker[Session],
     limits: IngestLimits,
+    jobs: IndexJobs,
     clone: Clone = clone_github,
 ) -> None:
-    """Background entry point: index the repository and log, rather than raise, a failure."""
+    """Background entry point: index the repository and log, rather than raise, a failure.
+
+    The job's slot in ``jobs`` is released however it ends.
+    """
     try:
         await index_repository(
             repo_id,
@@ -142,6 +196,8 @@ async def run_index_job(
         )
     except Exception:
         logger.exception("indexing repository %s failed", repo_id)
+    finally:
+        jobs.finish(repo_id)
 
 
 async def index_repository(

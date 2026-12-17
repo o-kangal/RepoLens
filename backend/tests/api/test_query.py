@@ -29,6 +29,9 @@ from tests.retrieval.seed import QueryEmbedder, add_chunk, add_repo, vector
 QUESTION = "where is the user loaded?"
 type Event = tuple[str, dict[str, object]]
 
+LOCAL = "http://localhost"
+"""TestClient sends Host: testserver by default, which the API refuses."""
+
 
 class FailingEmbedder(QueryEmbedder):
     async def embed_query(self, text: str) -> list[float]:
@@ -83,7 +86,7 @@ def configure(
 @pytest.fixture
 def client(app: FastAPI, default_llm: ScriptedLLM, other_llm: ScriptedLLM) -> Iterator[TestClient]:
     configure(app, llms={"main": default_llm, "other": other_llm})
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         yield test_client
 
 
@@ -201,7 +204,7 @@ def test_llm_failure_mid_answer_ends_with_an_error_event(app: FastAPI, repo: uui
     failing = ScriptedLLM(chunks=("partial",), error=LLMError("Anthropic returned HTTP 529"))
     configure(app, llms={"main": failing})
 
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         stream = events(test_client, repo_id=str(repo))
 
     assert [name for name, _ in stream] == ["sources", "token", "error"]
@@ -211,7 +214,7 @@ def test_llm_failure_mid_answer_ends_with_an_error_event(app: FastAPI, repo: uui
 def test_embedding_failure_is_an_error_event(app: FastAPI, repo: uuid.UUID) -> None:
     configure(app, embedder=FailingEmbedder({}), llms={"main": ScriptedLLM()})
 
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         stream = events(test_client, repo_id=str(repo))
 
     assert stream == [
@@ -222,7 +225,7 @@ def test_embedding_failure_is_an_error_event(app: FastAPI, repo: uuid.UUID) -> N
 def test_unexpected_failure_hides_its_details(app: FastAPI, repo: uuid.UUID) -> None:
     configure(app, llms={"main": BrokenLLM()})
 
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         stream = events(test_client, repo_id=str(repo))
 
     assert stream[-1] == (
@@ -254,7 +257,7 @@ def test_invalid_requests_are_rejected(
 def test_querying_needs_an_llm_provider(app: FastAPI, repo: uuid.UUID) -> None:
     configure(app)
 
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         response = test_client.post("/api/query", json={"repo_id": str(repo), "question": "q"})
         models = test_client.get("/api/models").json()
 
@@ -266,7 +269,7 @@ def test_querying_needs_an_llm_provider(app: FastAPI, repo: uuid.UUID) -> None:
 def test_stop_reason_is_reported(app: FastAPI, repo: uuid.UUID) -> None:
     configure(app, llms={"main": ScriptedLLM(chunks=("cut",), stop_reason=StopReason.MAX_TOKENS)})
 
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=LOCAL) as test_client:
         stream = events(test_client, repo_id=str(repo))
 
     assert stream[-1][1]["stop_reason"] == "max_tokens"

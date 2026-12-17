@@ -6,7 +6,7 @@ from fastapi import HTTPException, Request, status
 from sqlalchemy.orm import Session, sessionmaker
 
 from repolens.ingest.clone import clone_github
-from repolens.ingest.pipeline import Clone, IngestLimits
+from repolens.ingest.pipeline import Clone, IndexJobs, IngestLimits
 from repolens.providers.embeddings import Embedder
 from repolens.providers.llm import LLM
 from repolens.retrieval.rerank import Reranker
@@ -22,6 +22,7 @@ class Services:
     reranker: Reranker | None
     """None when no reranking provider is configured."""
     ingest_limits: IngestLimits
+    index_jobs: IndexJobs
 
 
 def get_services(request: Request) -> Services:
@@ -59,6 +60,10 @@ def require_reranker(reranker: Reranker | None) -> Reranker:
 
 def get_ingest_limits(request: Request) -> IngestLimits:
     return get_services(request).ingest_limits
+
+
+def get_index_jobs(request: Request) -> IndexJobs:
+    return get_services(request).index_jobs
 
 
 def get_clone() -> Clone:
