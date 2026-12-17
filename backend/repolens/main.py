@@ -15,7 +15,8 @@ from repolens.api.repos import router as repos_router
 from repolens.api.search import router as search_router
 from repolens.config import Settings
 from repolens.db.session import create_db_engine, create_session_factory
-from repolens.ingest.pipeline import fail_interrupted_jobs
+from repolens.ingest.pipeline import IngestLimits, fail_interrupted_jobs
+from repolens.ingest.walker import IgnoreLimits
 from repolens.providers.embeddings import VoyageEmbedder
 from repolens.providers.llm import create_llms
 from repolens.retrieval.rerank import VoyageReranker
@@ -45,7 +46,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 reranker=VoyageReranker(http=http, api_key=key, model=resolved.rerank_model)
                 if key is not None
                 else None,
-                chunk_timeout=resolved.chunk_timeout_seconds,
+                ingest_limits=IngestLimits(
+                    worker_timeout=resolved.worker_timeout_seconds,
+                    ignore=IgnoreLimits(
+                        max_bytes=resolved.ignore_file_max_bytes,
+                        max_patterns=resolved.ignore_max_patterns,
+                        max_pattern_chars=resolved.ignore_pattern_max_chars,
+                    ),
+                ),
             )
             yield
         engine.dispose()

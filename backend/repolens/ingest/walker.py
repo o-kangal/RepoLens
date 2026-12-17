@@ -2,6 +2,10 @@
 
 The walker reads files only. It never runs git or anything else from the repository, never
 follows symlinks, and opens nothing but regular files below the root.
+
+A repository's ``.gitignore`` files are untrusted input too: each one is bounded in size, pattern
+count and pattern length, and patterns are matched with RE2, which runs in linear time instead of
+backtracking.
 """
 
 import os
@@ -9,10 +13,15 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
+import re2
 from pathspec import GitIgnoreSpec
+from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 
 MAX_FILE_BYTES = 1024 * 1024
 MAX_FILES = 5000
+MAX_IGNORE_BYTES = 64 * 1024
+MAX_IGNORE_PATTERNS = 1000
+MAX_IGNORE_PATTERN_CHARS = 1024
 _BINARY_SNIFF_BYTES = 8192
 
 
@@ -51,6 +60,17 @@ class FileLimitExceededError(Exception):
     """The repository holds more indexable files than the walker accepts."""
 
 
+class IgnoreFileError(Exception):
+    """A ``.gitignore`` file is over a limit, or its patterns are too complex to match."""
+
+
+@dataclass(frozen=True, slots=True)
+class IgnoreLimits:
+    max_bytes: int = MAX_IGNORE_BYTES
+    max_patterns: int = MAX_IGNORE_PATTERNS
+    max_pattern_chars: int = MAX_IGNORE_PATTERN_CHARS
+
+
 def detect_language(path: str) -> Language | None:
     return _LANGUAGE_BY_SUFFIX.get(PurePosixPath(path).suffix.lower())
 
@@ -62,12 +82,17 @@ class _IgnoreRules:
 
 
 def walk_repository(
-    root: Path, *, max_files: int = MAX_FILES, max_file_bytes: int = MAX_FILE_BYTES
+    root: Path,
+    *,
+    max_files: int = MAX_FILES,
+    max_file_bytes: int = MAX_FILE_BYTES,
+    ignore_limits: IgnoreLimits = IgnoreLimits(),
 ) -> list[SourceFile]:
     """Return the indexable files below ``root``, sorted by path.
 
     Raises ``FileLimitExceededError`` when more than ``max_files`` files qualify, rather than
-    indexing an arbitrary subset.
+    indexing an arbitrary subset, and ``IgnoreFileError`` for a ``.gitignore`` over
+    ``ignore_limits``.
     """
     root = root.resolve(strict=True)
     if not root.is_dir():
@@ -81,7 +106,7 @@ def walk_repository(
         rel_dir = pending.pop()
         abs_dir = root / rel_dir
         rules = rules_by_dir.pop(rel_dir)
-        own_rules = _read_ignore_rules(abs_dir, rel_dir)
+        own_rules = _read_ignore_rules(abs_dir, rel_dir, ignore_limits)
         if own_rules is not None:
             rules = (*rules, own_rules)
 
@@ -112,12 +137,40 @@ def walk_repository(
     return sorted(files, key=lambda source: source.path)
 
 
-def _read_ignore_rules(abs_dir: Path, rel_dir: PurePosixPath) -> _IgnoreRules | None:
+def _read_ignore_rules(
+    abs_dir: Path, rel_dir: PurePosixPath, limits: IgnoreLimits
+) -> _IgnoreRules | None:
     gitignore = abs_dir / ".gitignore"
     if gitignore.is_symlink() or not gitignore.is_file():
         return None
-    lines = gitignore.read_text(encoding="utf-8", errors="replace").splitlines()
-    return _IgnoreRules(base=rel_dir, spec=GitIgnoreSpec.from_lines(lines))
+    name = (rel_dir / ".gitignore").as_posix()
+    with gitignore.open("rb") as handle:
+        data = handle.read(limits.max_bytes + 1)
+    if len(data) > limits.max_bytes:
+        raise IgnoreFileError(f"{name} is larger than {limits.max_bytes} bytes")
+
+    patterns: list[GitIgnoreSpecPattern] = []
+    for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
+        if len(line) > limits.max_pattern_chars:
+            raise IgnoreFileError(
+                f"{name} line {number} is longer than {limits.max_pattern_chars} characters"
+            )
+        if not line:
+            continue
+        try:
+            pattern = GitIgnoreSpecPattern(line)
+        except ValueError:
+            continue  # git ignores a line that is not a valid pattern, such as a lone "!"
+        if pattern.include is None:
+            continue  # a comment or blank line
+        patterns.append(pattern)
+        if len(patterns) > limits.max_patterns:
+            raise IgnoreFileError(f"{name} has more than {limits.max_patterns} patterns")
+    try:
+        spec = GitIgnoreSpec(patterns, backend="re2")
+    except re2.error as exc:
+        raise IgnoreFileError(f"{name} has patterns too complex to match") from exc
+    return _IgnoreRules(base=rel_dir, spec=spec)
 
 
 def _is_ignored(rules: tuple[_IgnoreRules, ...], rel_path: PurePosixPath, *, is_dir: bool) -> bool:

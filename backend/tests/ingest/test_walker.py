@@ -1,10 +1,13 @@
 import os
+import time
 from pathlib import Path
 
 import pytest
 
 from repolens.ingest.walker import (
     FileLimitExceededError,
+    IgnoreFileError,
+    IgnoreLimits,
     Language,
     SourceFile,
     detect_language,
@@ -181,3 +184,65 @@ def test_root_must_be_an_existing_directory(tmp_path: Path) -> None:
         walk_repository(tmp_path / "missing")
     with pytest.raises(NotADirectoryError):
         walk_repository(write(tmp_path, "file.py"))
+
+
+def test_an_ignore_file_over_the_size_limit_fails_the_walk(repo: Path) -> None:
+    write(repo, "pkg/.gitignore", "*.log\n" * 20)
+    write(repo, "pkg/main.py")
+    limits = IgnoreLimits(max_bytes=20 * len("*.log\n"))
+
+    assert paths(walk_repository(repo, ignore_limits=limits)) == ["pkg/main.py"]
+    with pytest.raises(IgnoreFileError, match=r"^pkg/\.gitignore is larger than 119 bytes$"):
+        walk_repository(repo, ignore_limits=IgnoreLimits(max_bytes=119))
+
+
+def test_pattern_count_and_length_limits(repo: Path) -> None:
+    # Comments, blank lines and invalid lines are no patterns, so they do not count.
+    write(repo, ".gitignore", "# build output\n\n!\na.py\nb.py\nc.py\n")
+    write(repo, "main.py")
+    limits = IgnoreLimits(max_patterns=3, max_pattern_chars=len("# build output"))
+
+    assert paths(walk_repository(repo, ignore_limits=limits)) == ["main.py"]
+    with pytest.raises(IgnoreFileError, match=r"^\.gitignore has more than 2 patterns$"):
+        walk_repository(repo, ignore_limits=IgnoreLimits(max_patterns=2))
+    with pytest.raises(IgnoreFileError, match=r"^\.gitignore line 1 is longer than 13 characters$"):
+        walk_repository(repo, ignore_limits=IgnoreLimits(max_pattern_chars=13))
+
+
+def test_default_ignore_limits_fit_large_real_ignore_files(repo: Path) -> None:
+    # The largest github/gitignore templates (VisualStudio, Python) have about 400 lines.
+    write(repo, ".gitignore", "".join(f"**/build{index}/\n" for index in range(900)))
+    write(repo, "build1/x.py")
+    write(repo, "main.py")
+
+    assert paths(walk_repository(repo)) == ["main.py"]
+
+
+def test_patterns_too_complex_to_match_fail_with_a_clear_error(repo: Path) -> None:
+    write(repo, ".gitignore", "".join("*a" * 16 + f"x{index}\n" for index in range(500)))
+    write(repo, "main.py")
+
+    with pytest.raises(IgnoreFileError, match=r"^\.gitignore has patterns too complex to match$"):
+        walk_repository(repo)
+
+
+def test_invalid_ignore_lines_are_skipped_as_git_skips_them(repo: Path) -> None:
+    write(repo, ".gitignore", "!\nbuild\\\n\\/\n*.gen.py\n")
+    write(repo, "api.gen.py")
+    write(repo, "build/main.py")
+
+    assert paths(walk_repository(repo)) == ["build/main.py"]
+
+
+def test_many_wildcards_against_a_long_name_match_in_linear_time(repo: Path) -> None:
+    # A backtracking matcher takes minutes here; 8 wildcards on 60 characters already take 20 s.
+    write(repo, ".gitignore", "*a" * 16 + "b\n" + "**/a**a**a**a**b\n")
+    deep = "/".join(["a" * 200] * 8)
+    write(repo, f"{deep}/main.py")
+
+    started = time.perf_counter()
+    found = walk_repository(repo)
+    elapsed = time.perf_counter() - started
+
+    assert paths(found) == [f"{deep}/main.py"]
+    assert elapsed < 1

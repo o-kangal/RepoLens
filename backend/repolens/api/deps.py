@@ -6,7 +6,7 @@ from fastapi import HTTPException, Request, status
 from sqlalchemy.orm import Session, sessionmaker
 
 from repolens.ingest.clone import clone_github
-from repolens.ingest.pipeline import Clone
+from repolens.ingest.pipeline import Clone, IngestLimits
 from repolens.providers.embeddings import Embedder
 from repolens.providers.llm import LLM
 from repolens.retrieval.rerank import Reranker
@@ -21,8 +21,7 @@ class Services:
     """One LLM per model a query may choose, the default first; empty without credentials."""
     reranker: Reranker | None
     """None when no reranking provider is configured."""
-    chunk_timeout: float
-    """Seconds an indexing job may spend chunking."""
+    ingest_limits: IngestLimits
 
 
 def get_services(request: Request) -> Services:
@@ -58,8 +57,8 @@ def require_reranker(reranker: Reranker | None) -> Reranker:
     return reranker
 
 
-def get_chunk_timeout(request: Request) -> float:
-    return get_services(request).chunk_timeout
+def get_ingest_limits(request: Request) -> IngestLimits:
+    return get_services(request).ingest_limits
 
 
 def get_clone() -> Clone:
