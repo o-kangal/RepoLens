@@ -1,6 +1,5 @@
 import asyncio
 import os
-import re
 import tempfile
 import time
 import uuid
@@ -50,8 +49,9 @@ CHUNK_TIMEOUT = 30.0
 
 # Chunkers for the worker process, which imports them from this module.
 def slow_chunker(_: list[SourceFile]) -> list[Chunk]:
-    # A backtracking match holds the GIL throughout, so a thread would stall the API too.
-    re.fullmatch(r"(a+)+b", "a" * 64)
+    # Summing a range runs in C and holds the GIL throughout, as a slow regex match does, so a
+    # thread would stall the API too.
+    sum(range(10**15))
     return []
 
 
