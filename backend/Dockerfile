@@ -3,8 +3,11 @@ FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e0
 
 FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
-# git clones the repositories to index.
+# git clones the repositories to index. The upgrade takes Debian fixes published since the base
+# image was built (Grype in CI); drop it once a newer base image carries them.
 RUN apt-get update \
+    && apt-get install --yes --no-install-recommends --only-upgrade \
+        libc-bin libc6 libssl3t64 login.defs openssl openssl-provider-legacy passwd \
     && apt-get install --yes --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin repolens
