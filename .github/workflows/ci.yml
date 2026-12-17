@@ -70,7 +70,7 @@ jobs:
         with:
           # Dependabot doesn't change this: keep it in step with the uv you use locally
           # (`uv --version`) and with any uv image in a Dockerfile.
-          version: 0.13.12
+          version: 0.13.17
           working-directory: backend
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
