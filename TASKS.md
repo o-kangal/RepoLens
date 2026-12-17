@@ -23,6 +23,8 @@
 7. **Token counter (before Task 6):** ✅ Resolved (2026-11-12): a dependency-free heuristic in `ingest/tokens.py`, scaled toward tiktoken counts, so chunking and unit tests need no tokenizer download. Once the Task 25 runner exists, a stretch experiment can compare naive chunking under this counter and tiktoken `o200k_base`, with the counter as the only changed variable.
 8. **AST strategy scope and module chunks (Task 18):** ✅ Resolved (2026-11-13): the AST strategy also holds the Markdown heading sections of documentation files, so naive and AST cover the same files and differ only in how they chunk them (Invariant 4). Top-level code forms one module chunk per contiguous run of lines instead of one per file, since a single chunk's range would include lines its content lacks (Invariant 1).
 9. **Full-text tokens for code (Task 19):** ✅ Resolved (2026-11-13): `chunks.tsv` treats every run of non-alphanumeric characters as a word break (migration 0004), replacing the plain `to_tsvector('simple', content)` of the §5 schema, which kept `self.derive` and `UserService.findById` as single tokens so identifiers could not be found. Queries are split the same way, each term matches as a phrase, terms are joined with OR, and English stop words are dropped.
+10. **Ignore-pattern matcher (Task 41):** ✅ Resolved (2026-12-17): pathspec's `re2` backend with `google-re2`, rather than a cap on wildcards per pattern. RE2 matches in linear time, while the backtracking default took 21 seconds for one 8-wildcard pattern against a 60-character name, and even 3 wildcards cost 0.17 seconds per check on a 255-character name, multiplied by every file and pattern. On 11 github/gitignore templates against 25,131 real paths both backends gave the same decisions. A file whose patterns RE2 cannot compile fails the job with a clear message (Invariant 2: a repository is input, and its contents must not stall or crash ingestion).
+11. **Invalid ignore lines (Task 41):** ✅ Resolved (2026-12-17): a `.gitignore` line that is not a valid pattern (a lone `!`, a trailing backslash) is skipped, as git skips it, instead of failing the job. On 743 random ignore files dropping those lines changed none of `git check-ignore`'s decisions, so the walker keeps indexing exactly the files git tracks.
 
 ---
 
@@ -528,7 +530,7 @@ uv --directory backend run pytest tests/ingest/test_ast_chunker.py tests/ingest/
 ---
 
 ### Task 41: Limits for Repository Ignore Rules
-- **Status:** ⏳ Pending
+- **Status:** ✅ Completed (2026-12-17)
 - **Type:** Feature
 - **Human Step:** None
 - **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`

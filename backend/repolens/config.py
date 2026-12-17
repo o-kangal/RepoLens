@@ -5,6 +5,12 @@ from typing import Annotated, Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from repolens.ingest.walker import (
+    MAX_IGNORE_BYTES,
+    MAX_IGNORE_PATTERN_CHARS,
+    MAX_IGNORE_PATTERNS,
+)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="REPOLENS_", env_ignore_empty=True)
@@ -15,8 +21,13 @@ class Settings(BaseSettings):
     voyage_api_key: SecretStr | None = None
     rerank_model: str = "rerank-3"
     """Voyage reranker, used when a request asks for reranking."""
-    chunk_timeout_seconds: float = Field(default=300.0, gt=0)
-    """Wall-clock limit for chunking one repository; a slower job fails."""
+    worker_timeout_seconds: float = Field(default=300.0, gt=0)
+    """Wall-clock limit for each step of indexing that runs in a worker process (walking the
+    files, chunking them); a slower job fails."""
+    ignore_file_max_bytes: int = Field(default=MAX_IGNORE_BYTES, gt=0)
+    ignore_max_patterns: int = Field(default=MAX_IGNORE_PATTERNS, gt=0)
+    ignore_pattern_max_chars: int = Field(default=MAX_IGNORE_PATTERN_CHARS, gt=0)
+    """Limits for each ``.gitignore`` in an indexed repository; one over a limit fails the job."""
 
     llm_provider: Literal["anthropic", "openai", "azure_openai"] = "anthropic"
     llm_model: str | None = None

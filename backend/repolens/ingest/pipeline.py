@@ -7,11 +7,13 @@ A repository row exists from the moment indexing is requested, with status ``run
 import asyncio
 import logging
 import multiprocessing
+import traceback
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import partial
 from multiprocessing.connection import Connection
 
 from sqlalchemy import delete, func, insert, select, update
@@ -36,6 +38,8 @@ from repolens.ingest.naive import chunk_naive
 from repolens.ingest.walker import (
     MAX_FILES,
     FileLimitExceededError,
+    IgnoreFileError,
+    IgnoreLimits,
     Language,
     SourceFile,
     walk_repository,
@@ -52,11 +56,21 @@ class WorkerTimeoutError(Exception):
     """A step run in a worker process did not finish within its time limit."""
 
 
+@dataclass(frozen=True, slots=True)
+class IngestLimits:
+    """Bounds on the work one indexing job may do, from the settings."""
+
+    worker_timeout: float
+    """Seconds each CPU-bound step (walking the files, chunking them) may take."""
+    ignore: IgnoreLimits = field(default_factory=IgnoreLimits)
+
+
 # Failures whose message is safe and useful to show; anything else is reported generically.
 _REPORTED_ERRORS = (
     InvalidRepositoryError,
     CloneError,
     FileLimitExceededError,
+    IgnoreFileError,
     EmbeddingError,
     WorkerTimeoutError,
 )
@@ -99,7 +113,7 @@ async def run_index_job(
     *,
     embedder: Embedder,
     session_factory: sessionmaker[Session],
-    chunk_timeout: float,
+    limits: IngestLimits,
     clone: Clone = clone_github,
 ) -> None:
     """Background entry point: index the repository and log, rather than raise, a failure."""
@@ -108,8 +122,8 @@ async def run_index_job(
             repo_id,
             embedder=embedder,
             session_factory=session_factory,
+            limits=limits,
             clone=clone,
-            chunk_timeout=chunk_timeout,
         )
     except Exception:
         logger.exception("indexing repository %s failed", repo_id)
@@ -120,15 +134,16 @@ async def index_repository(
     *,
     embedder: Embedder,
     session_factory: sessionmaker[Session],
-    chunk_timeout: float,
+    limits: IngestLimits,
     clone: Clone = clone_github,
     max_files: int = MAX_FILES,
     chunker: Callable[[list[SourceFile]], list[Chunk]] | None = None,
 ) -> IngestResult:
     """Index a registered repository and mark it done; on failure mark it failed and re-raise.
 
-    Chunking runs in a worker process that is killed after ``chunk_timeout`` seconds, so a slow
-    repository fails its own job and never stalls the event loop. ``chunker`` replaces
+    Walking the files and chunking them each run in a worker process that is killed after
+    ``limits.worker_timeout`` seconds, so a slow repository fails its own job and never stalls
+    the event loop. ``chunker`` replaces
     ``chunk_files`` in tests; it must be a module-level function, since the worker imports it.
 
     The temporary clone is always removed, and a failure stores no chunks.
@@ -140,7 +155,7 @@ async def index_repository(
             session_factory=session_factory,
             clone=clone,
             max_files=max_files,
-            chunk_timeout=chunk_timeout,
+            limits=limits,
             chunker=chunker or chunk_files,
         )
     except Exception as exc:
@@ -168,7 +183,7 @@ async def _index(
     session_factory: sessionmaker[Session],
     clone: Clone,
     max_files: int,
-    chunk_timeout: float,
+    limits: IngestLimits,
     chunker: Callable[[list[SourceFile]], list[Chunk]],
 ) -> IngestResult:
     if embedder.dimension != EMBEDDING_DIMENSION:
@@ -179,11 +194,14 @@ async def _index(
     url, ref = await asyncio.to_thread(_load_request, session_factory, repo_id)
     repository = parse_github_url(url)
     async with clone(repository, ref) as checkout:
-        files = await asyncio.to_thread(walk_repository, checkout.root, max_files=max_files)
+        walk = partial(walk_repository, max_files=max_files, ignore_limits=limits.ignore)
+        files = await asyncio.to_thread(
+            run_in_worker, walk, checkout.root, timeout=limits.worker_timeout, step="walking files"
+        )
         commit_sha = checkout.commit_sha
 
     chunks = await asyncio.to_thread(
-        run_in_worker, chunker, files, timeout=chunk_timeout, step="chunking"
+        run_in_worker, chunker, files, timeout=limits.worker_timeout, step="chunking"
     )
     stored = await asyncio.to_thread(
         _stored_embeddings,
@@ -230,7 +248,7 @@ def chunk_files(files: Iterable[SourceFile]) -> list[Chunk]:
 
 
 def run_in_worker[T, R](function: Callable[[T], R], argument: T, *, timeout: float, step: str) -> R:
-    """Run ``function(argument)`` in a fresh process and return its result.
+    """Run ``function(argument)`` in a fresh process and return its result or raise its error.
 
     The process is killed once ``timeout`` seconds have passed without a result, and the step
     fails with ``WorkerTimeoutError``. A thread would not do: pure Python and ``re`` work holds
@@ -245,10 +263,13 @@ def run_in_worker[T, R](function: Callable[[T], R], argument: T, *, timeout: flo
         if not receiver.poll(timeout):
             raise WorkerTimeoutError(f"{step} took longer than {timeout:g} seconds")
         try:
-            result: R = receiver.recv()
+            succeeded, outcome = receiver.recv()
         except EOFError:
             process.join()
             raise RuntimeError(f"{step} worker exited with code {process.exitcode}") from None
+        if not succeeded:
+            raise outcome
+        result: R = outcome
         return result
     finally:
         process.kill()
@@ -257,7 +278,13 @@ def run_in_worker[T, R](function: Callable[[T], R], argument: T, *, timeout: flo
 
 
 def _work[T, R](function: Callable[[T], R], argument: T, sender: Connection) -> None:
-    sender.send(function(argument))
+    """Send ``(True, result)``, or ``(False, error)`` with the worker's traceback as a note."""
+    try:
+        outcome: tuple[bool, R | Exception] = (True, function(argument))
+    except Exception as exc:
+        exc.add_note(f"in the worker process:\n{traceback.format_exc()}")
+        outcome = (False, exc)
+    sender.send(outcome)
     sender.close()
 
 

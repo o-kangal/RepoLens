@@ -25,6 +25,7 @@ from repolens.ingest.pipeline import (
     INTERNAL_ERROR_MESSAGE,
     INTERRUPTED_MESSAGE,
     Clone,
+    IngestLimits,
     IngestResult,
     WorkerTimeoutError,
     fail_interrupted_jobs,
@@ -32,7 +33,12 @@ from repolens.ingest.pipeline import (
     register_repository,
     repository_status,
 )
-from repolens.ingest.walker import FileLimitExceededError, SourceFile
+from repolens.ingest.walker import (
+    FileLimitExceededError,
+    IgnoreFileError,
+    IgnoreLimits,
+    SourceFile,
+)
 from repolens.main import create_app
 from repolens.providers.embeddings import Embedder, EmbeddingProviderError, FakeEmbedder
 from tests.ingest.git_fixtures import make_repo
@@ -44,7 +50,7 @@ FILES = {
     "README.md": "# App\n\n## Install\n\nRun it.\n",
     "src/main.py": "def main():\n    return 1\n",
 }
-CHUNK_TIMEOUT = 30.0
+LIMITS = IngestLimits(worker_timeout=30.0)
 
 
 # Chunkers for the worker process, which imports them from this module.
@@ -120,7 +126,7 @@ async def ingest(
         repo_id,
         embedder=embedder or FakeEmbedder(),
         session_factory=sessions,
-        chunk_timeout=CHUNK_TIMEOUT,
+        limits=LIMITS,
         clone=clone,
         max_files=max_files,
     )
@@ -294,7 +300,7 @@ async def test_walk_failure_marks_failed_removes_the_clone_and_stores_no_chunks(
             repo_id,
             embedder=FakeEmbedder(),
             session_factory=sessions,
-            chunk_timeout=CHUNK_TIMEOUT,
+            limits=LIMITS,
             clone=git_clone_of(source),
             max_files=1,
         )
@@ -369,7 +375,7 @@ async def test_a_chunking_timeout_fails_the_job_while_the_api_still_answers(
             repo_id,
             embedder=FakeEmbedder(),
             session_factory=sessions,
-            chunk_timeout=3,
+            limits=IngestLimits(worker_timeout=3),
             clone=clone,
             chunker=slow_chunker,
         )
@@ -404,7 +410,7 @@ async def test_a_crashed_chunking_worker_is_reported_generically(
             repo_id,
             embedder=FakeEmbedder(),
             session_factory=sessions,
-            chunk_timeout=CHUNK_TIMEOUT,
+            limits=LIMITS,
             clone=clone,
             chunker=crashing_chunker,
         )
@@ -412,3 +418,49 @@ async def test_a_crashed_chunking_worker_is_reported_generically(
     found = repository_status(sessions, repo_id)
     assert found is not None
     assert (found.status, found.error) == (RepoStatus.FAILED, INTERNAL_ERROR_MESSAGE)
+
+
+async def test_an_ignore_file_over_a_limit_fails_the_job_with_its_message(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    files = {**FILES, "src/.gitignore": "*.log\n*.tmp\n"}
+    clone, _ = local_clone(write_tree(tmp_path, files), "abc123")
+    repo_id = register_repository(sessions, URL, None)
+
+    with pytest.raises(IgnoreFileError):
+        await index_repository(
+            repo_id,
+            embedder=FakeEmbedder(),
+            session_factory=sessions,
+            limits=IngestLimits(worker_timeout=30.0, ignore=IgnoreLimits(max_patterns=1)),
+            clone=clone,
+        )
+
+    found = repository_status(sessions, repo_id)
+    assert found is not None
+    assert (found.status, found.error) == (
+        RepoStatus.FAILED,
+        "src/.gitignore has more than 1 patterns",
+    )
+    assert count(sessions, ChunkRow) == 0
+
+
+async def test_walking_the_files_is_time_limited_too(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    # Starting the worker alone takes longer than this limit.
+    clone, _ = local_clone(write_tree(tmp_path, FILES), "abc123")
+    repo_id = register_repository(sessions, URL, None)
+
+    with pytest.raises(WorkerTimeoutError):
+        await index_repository(
+            repo_id,
+            embedder=FakeEmbedder(),
+            session_factory=sessions,
+            limits=IngestLimits(worker_timeout=0.01),
+            clone=clone,
+        )
+
+    found = repository_status(sessions, repo_id)
+    assert found is not None
+    assert found.error == "walking files took longer than 0.01 seconds"
