@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="REPOLENS_", env_ignore_empty=True)
 
     debug: bool = False
+    allowed_hosts: Annotated[list[str], NoDecode] = ["localhost", "127.0.0.1"]
+    """Host names the API answers, comma-separated in the environment; the API listens on
+    127.0.0.1 only, so other names (DNS rebinding) are refused."""
+    max_index_jobs: int = Field(default=2, gt=0)
+    """Index jobs that may run at once in the process."""
     database_url: SecretStr | None = None
     embedding_model: str = "voyage-code-4"
     voyage_api_key: SecretStr | None = None
@@ -47,9 +52,9 @@ class Settings(BaseSettings):
     azure_openai_api_key: SecretStr | None = None
     azure_openai_api_version: str | None = None
 
-    @field_validator("llm_models", mode="before")
+    @field_validator("allowed_hosts", "llm_models", mode="before")
     @classmethod
-    def _split_models(cls, value: object) -> object:
+    def _split_commas(cls, value: object) -> object:
         if isinstance(value, str):
-            return [model.strip() for model in value.split(",") if model.strip()]
+            return [item.strip() for item in value.split(",") if item.strip()]
         return value

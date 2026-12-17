@@ -21,7 +21,7 @@ Code-aware RAG that answers questions about a codebase with exact file and line 
 - **Trigger:** a user submits a repository URL and ref in the UI or through `POST /api/repos`.
 - **Steps:** validate the URL, shallow-clone, walk the files, chunk with each strategy, embed, store.
 - **Result:** the repository is searchable; the UI shows progress and chunk counts per strategy.
-- **Edge cases:** a rejected URL, a repository over the size, file-count, ignore-file, time or per-job chunk and token limits, and an indexing failure, which ends in a failed status and removes the temporary clone. A job over its chunk or token budget embeds nothing.
+- **Edge cases:** a rejected URL, a repository over the size, file-count, ignore-file, time or per-job chunk and token limits, and an indexing failure, which ends in a failed status and removes the temporary clone. A job over its chunk or token budget embeds nothing. A second request for a repository that is already being indexed gets 409 naming the running job, and a request beyond the concurrent job limit (default 2) gets 429; neither stores anything.
 
 ### 3.2 Ask a question
 - **Trigger:** a user asks a question about an indexed repository.
@@ -55,7 +55,7 @@ Code-aware RAG that answers questions about a codebase with exact file and line 
 ## 5. Non-Functional Requirements
 - **Performance:** `docker compose up` gives a working app on a sample repository in under 5 minutes. Latency p50/p95 and cost per query are measured and reported.
 - **Accessibility:** WCAG 2.2 AA; keyboard navigable; the chat log uses `role="log"` and `aria-live="polite"`.
-- **Security & Privacy:** secrets only through the environment; read-only file access inside the repository root; repository content treated as data. The public demo is static: it has no backend, holds no API keys and makes no provider calls, so it has no running cost. The app itself runs locally with the user's own keys.
+- **Security & Privacy:** secrets only through the environment; read-only file access inside the repository root; repository content treated as data. The local API answers only the host names in `REPOLENS_ALLOWED_HOSTS` (default `localhost`, `127.0.0.1`; nginx answers 421 for any other), so a page on another site cannot reach it through DNS rebinding, and it refuses state-changing requests a browser marks `Sec-Fetch-Site: cross-site`. The public demo is static: it has no backend, holds no API keys and makes no provider calls, so it has no running cost. The app itself runs locally with the user's own keys.
 - **Supported platforms / browsers:** see Open Questions.
 
 ## 6. Open Questions
