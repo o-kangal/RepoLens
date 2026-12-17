@@ -566,3 +566,19 @@ def test_the_eval_targets_fit_well_within_the_default_budget() -> None:
     for chunks, tokens in measured.values():
         assert chunks * 4 < MAX_CHUNKS
         assert tokens * 3 < MAX_EMBEDDED_TOKENS
+
+
+async def test_files_with_unusable_names_are_skipped_without_failing_the_job(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    files = {**FILES, ".gitignore": "*.log\n", "src/evil\u202e.py": "x = 1\n"}
+    clone, _ = local_clone(write_tree(tmp_path, files), "abc123")
+    (tmp_path / os.fsdecode(b"src/latin\xe9.md")).write_text("# Doc\n")
+
+    result = await ingest(sessions, clone)
+
+    assert result.skipped_paths == 2
+    assert result.chunk_counts == {Strategy.NAIVE: 2, Strategy.MARKDOWN: 2, Strategy.AST: 3}
+    with sessions() as session:
+        assert set(session.scalars(select(ChunkRow.path))) == {"README.md", "src/main.py"}
+        assert session.scalars(select(Repo.status)).one() == RepoStatus.DONE

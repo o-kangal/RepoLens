@@ -6,9 +6,14 @@ follows symlinks, and opens nothing but regular files below the root.
 A repository's ``.gitignore`` files are untrusted input too: each one is bounded in size, pattern
 count and pattern length, and patterns are matched with RE2, which runs in linear time instead of
 backtracking.
+
+Paths are cited in answers and written into chunk headers, so a file or directory whose name is
+not valid UTF-8 or holds control, zero-width, bidirectional or line-separator characters is
+skipped and counted, never indexed; one such name never fails the walk.
 """
 
 import os
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -19,10 +24,12 @@ from pathspec.patterns.gitignore.spec import GitIgnoreSpecPattern
 
 MAX_FILE_BYTES = 1024 * 1024
 MAX_FILES = 5000
+# Control (Cc), format such as zero-width and bidirectional marks (Cf), surrogates left by a
+# name that is not UTF-8 (Cs), and line and paragraph separators (Zl, Zp).
+_UNUSABLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 MAX_IGNORE_BYTES = 64 * 1024
 MAX_IGNORE_PATTERNS = 1000
 MAX_IGNORE_PATTERN_CHARS = 1024
-_BINARY_SNIFF_BYTES = 8192
 
 
 class Language(StrEnum):
@@ -76,6 +83,19 @@ def detect_language(path: str) -> Language | None:
 
 
 @dataclass(frozen=True, slots=True)
+class Walk:
+    files: list[SourceFile]
+    """The indexable files, sorted by path."""
+    skipped_paths: int
+    """Indexable files and directories skipped because their name is unusable as a path."""
+
+
+def usable_name(name: str) -> bool:
+    """Whether a file or directory name is valid UTF-8 without control or invisible characters."""
+    return not any(unicodedata.category(char) in _UNUSABLE_CATEGORIES for char in name)
+
+
+@dataclass(frozen=True, slots=True)
 class _IgnoreRules:
     base: PurePosixPath
     spec: GitIgnoreSpec
@@ -87,8 +107,8 @@ def walk_repository(
     max_files: int = MAX_FILES,
     max_file_bytes: int = MAX_FILE_BYTES,
     ignore_limits: IgnoreLimits = IgnoreLimits(),
-) -> list[SourceFile]:
-    """Return the indexable files below ``root``, sorted by path.
+) -> Walk:
+    """Return the indexable files below ``root``, sorted by path, and how many were skipped.
 
     Raises ``FileLimitExceededError`` when more than ``max_files`` files qualify, rather than
     indexing an arbitrary subset, and ``IgnoreFileError`` for a ``.gitignore`` over
@@ -99,6 +119,7 @@ def walk_repository(
         raise NotADirectoryError(root)
 
     files: list[SourceFile] = []
+    skipped = 0
     pending = [PurePosixPath()]
     rules_by_dir: dict[PurePosixPath, tuple[_IgnoreRules, ...]] = {PurePosixPath(): ()}
 
@@ -115,7 +136,13 @@ def walk_repository(
                 rel_path = rel_dir / entry.name
                 if entry.is_symlink():
                     continue
-                if entry.is_dir(follow_symlinks=False):
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if not usable_name(entry.name):
+                    # Checked before the ignore rules, which RE2 cannot match on such a name.
+                    if is_dir or detect_language(entry.name) is not None:
+                        skipped += 1
+                    continue
+                if is_dir:
                     if entry.name != ".git" and not _is_ignored(rules, rel_path, is_dir=True):
                         pending.append(rel_path)
                         rules_by_dir[rel_path] = rules
@@ -134,7 +161,7 @@ def walk_repository(
                     )
                 files.append(SourceFile(path=rel_path.as_posix(), language=language, text=text))
 
-    return sorted(files, key=lambda source: source.path)
+    return Walk(files=sorted(files, key=lambda source: source.path), skipped_paths=skipped)
 
 
 def _read_ignore_rules(
@@ -187,7 +214,7 @@ def _read_text(path: Path, max_file_bytes: int) -> str | None:
     """Return the file as text, or None when it is too large, binary or not UTF-8."""
     with path.open("rb") as handle:
         data = handle.read(max_file_bytes + 1)
-    if len(data) > max_file_bytes or b"\0" in data[:_BINARY_SNIFF_BYTES]:
+    if len(data) > max_file_bytes or b"\0" in data:
         return None
     try:
         return data.decode("utf-8-sig")

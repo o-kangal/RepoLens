@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test } from 'vitest';
 import type { Source } from '../../src/api/query';
-import { CitedText } from '../../src/features/chat/CitedText';
+import { CitedText, visiblePath } from '../../src/features/chat/CitedText';
 
 afterEach(cleanup);
 
@@ -64,4 +64,25 @@ test('text without markers renders unchanged', () => {
 
   expect(container.textContent).toBe('No sources [here].\nSecond line');
   expect(screen.queryAllByText(/^S\d$/)).toEqual([]);
+});
+
+test('the tooltip shows invisible and control characters in a path', () => {
+  const tricky: Source = { label: 'S1', path: 'src/evil\u202Eyp.md', start_line: 2, end_line: 5 };
+  render(<CitedText text="See [S1]." citations={[tricky]} />);
+
+  fireEvent.mouseEnter(screen.getByText('S1'));
+
+  expect(screen.getByRole('tooltip').textContent).toBe('src/evil<U+202E>yp.md:2-5');
+});
+
+test.each([
+  ['zero\u200Bwidth.py', 'zero<U+200B>width.py'],
+  ['new\nline.py', 'new<U+000A>line.py'],
+  ['bell\u0007.py', 'bell<U+0007>.py'],
+  ['isolate\u2066.ts', 'isolate<U+2066>.ts'],
+  ['line\u2028sep.py', 'line<U+2028>sep.py'],
+  ['lone\uDCE9.md', 'lone<U+DCE9>.md'],
+  ['docs/Überblick_概要.md', 'docs/Überblick_概要.md'],
+])('visiblePath(%j) is %j', (path, shown) => {
+  expect(visiblePath(path)).toBe(shown);
 });

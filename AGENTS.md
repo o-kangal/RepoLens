@@ -107,6 +107,8 @@ Always run these commands from the repository root:
 - Postgres's default text-search parser keeps dotted names (`self.derive`, `UserService.findById`) as single tokens. `chunks.tsv` splits content at every non-alphanumeric run (migration 0004), and a full-text query must be split with the same `regexp_replace`, or identifiers stop matching.
 - `uv --directory backend run pytest ../evals/...` finds its settings from the paths it is given, so it never reads `backend/pyproject.toml`. The evals' pytest and ruff settings live in `evals/pyproject.toml`, and eval modules import each other by name (`from metrics import ...`), as they do when run as scripts.
 - The pgvector SQLAlchemy `VECTOR` type binds only a `list[float]`, a numpy array or a `pgvector.Vector`, and rejects an `array("f")`. Ingestion keeps embeddings as float32 arrays and wraps each in `Vector(...)` when inserting; converting them back to lists would hold one Python float per value for every row at once.
+- The FastAPI `TestClient` sends `Host: testserver`, which `TrustedHostMiddleware` refuses with 400. API tests pass `base_url="http://localhost"` (or a `Host` header from `Settings().allowed_hosts`); never add `testserver` to `REPOLENS_ALLOWED_HOSTS` to make a test pass.
+- The `re2` backend of pathspec raises `UnicodeEncodeError` on a path holding surrogates, which is how Python decodes a file name that is not UTF-8. The walker checks every name with `usable_name` before any ignore matching; keep that order, or one such name fails the whole job.
 
 ---
 

@@ -1,11 +1,18 @@
+import asyncio
 import os
+import shutil
 import subprocess
 import tempfile
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from repolens.ingest import clone
 from repolens.ingest.clone import (
+    MAX_CLONE_ENTRIES,
     CloneError,
     CloneTooLargeError,
     GitHubRepository,
@@ -178,5 +185,118 @@ async def test_no_hooks_or_filters_run_during_clone(
 
     async with shallow_clone(source) as checkout:
         assert (checkout.root / "main.py").read_text() == "x = 1\n"
+
+    assert not marker.exists()
+
+
+async def test_an_oversized_tree_is_rejected_before_any_file_is_written(
+    tmp_path: Path, scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Many names for one blob: the pack stays small, the checkout would not.
+    blob = os.urandom(100_000)
+    source = make_repo(tmp_path / "origin", {f"copy{index}.bin": blob for index in range(8)})
+
+    async def no_checkout(_: Path, __: object) -> None:
+        pytest.fail("an oversized tree must not be checked out")
+
+    monkeypatch.setattr(clone, "_checkout", no_checkout)
+
+    with pytest.raises(CloneTooLargeError, match="larger than 500000 bytes"):
+        async with shallow_clone(source, max_bytes=500_000):
+            pass
+
+    assert list(scratch.iterdir()) == []
+
+
+async def test_a_tree_with_too_many_entries_is_rejected(tmp_path: Path, scratch: Path) -> None:
+    source = make_repo(tmp_path / "origin", {f"empty{index}.md": "" for index in range(5)})
+
+    async with shallow_clone(source, max_entries=5) as checkout:
+        assert len(list(checkout.root.glob("empty*.md"))) == 5
+    with pytest.raises(CloneTooLargeError, match="or 4 entries"):
+        async with shallow_clone(source, max_entries=4):
+            pass
+
+    assert list(scratch.iterdir()) == []
+
+
+def test_the_default_entry_limit_allows_large_repositories() -> None:
+    # fastapi has about 3,000 files and the Linux kernel about 90,000.
+    assert MAX_CLONE_ENTRIES >= 100_000
+
+
+async def test_the_size_poll_and_the_removal_run_off_the_event_loop(
+    tmp_path: Path, scratch: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = make_repo(tmp_path / "origin", {"a.py": "x = 1\n"})
+    loop_thread = threading.get_ident()
+    threads: dict[str, int] = {}
+    over_limits, rmtree = clone._over_limits, shutil.rmtree
+
+    def recording_over_limits(root: Path, limits: clone._Limits, work_tree_only: bool) -> bool:
+        threads["poll"] = threading.get_ident()
+        return over_limits(root, limits, work_tree_only)
+
+    def recording_rmtree(path: str, *, ignore_errors: bool) -> None:
+        threads["removal"] = threading.get_ident()
+        rmtree(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(clone, "_over_limits", recording_over_limits)
+    monkeypatch.setattr(shutil, "rmtree", recording_rmtree)
+
+    async with shallow_clone(source):
+        pass
+
+    assert set(threads) == {"poll", "removal"}
+    assert loop_thread not in threads.values()
+    assert list(scratch.iterdir()) == []
+
+
+class _Unauthorized(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="private"')
+        self.end_headers()
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+@pytest.fixture
+def unauthorized_server() -> Iterator[str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Unauthorized)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}/acme/private.git"
+    server.shutdown()
+    server.server_close()
+
+
+async def test_git_never_asks_for_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unauthorized_server: str
+) -> None:
+    marker = tmp_path / "asked"
+    askpass = tmp_path / "askpass"
+    askpass.write_text(f"#!/bin/sh\ntouch '{marker}'\necho secret\n")
+    askpass.chmod(0o755)
+    monkeypatch.setenv("SSH_ASKPASS", str(askpass))
+    monkeypatch.setenv("GIT_ASKPASS", str(askpass))
+    monkeypatch.setenv("DISPLAY", ":0")
+
+    # Control: plain git in this environment does run the helper on a 401.
+    plain = subprocess.run(
+        ["git", "clone", "--quiet", unauthorized_server, str(tmp_path / "plain")],
+        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+        capture_output=True,
+    )
+    assert plain.returncode != 0
+    assert marker.exists()
+    marker.unlink()
+
+    # The https-only rule rejects http before git runs, so call the clone step itself.
+    deadline = asyncio.get_running_loop().time() + 30
+    limits = clone._Limits(max_bytes=10**6, max_entries=100, deadline=deadline)
+    with pytest.raises(CloneError, match="git clone failed"):
+        await clone._clone(unauthorized_server, tmp_path / "repo", ref=None, limits=limits)
 
     assert not marker.exists()
