@@ -10,6 +10,7 @@ from repolens.ingest.walker import (
     IgnoreLimits,
     Language,
     SourceFile,
+    Walk,
     detect_language,
     walk_repository,
 )
@@ -25,8 +26,8 @@ def write(root: Path, rel_path: str, content: str | bytes = "x = 1\n") -> Path:
     return path
 
 
-def paths(files: list[SourceFile]) -> list[str]:
-    return [source.path for source in files]
+def paths(walk: Walk) -> list[str]:
+    return [source.path for source in walk.files]
 
 
 @pytest.fixture
@@ -64,7 +65,7 @@ def test_walk_returns_supported_files_sorted_with_text(repo: Path) -> None:
     write(repo, "README.md", "# Title\n")
     write(repo, "package.json", "{}\n")
 
-    assert walk_repository(repo) == [
+    assert walk_repository(repo).files == [
         SourceFile("README.md", Language.MARKDOWN, "# Title\n"),
         SourceFile("src/a.py", Language.PYTHON, "a = 1\n"),
         SourceFile("src/b.ts", Language.TYPESCRIPT, "export const b = 2;\n"),
@@ -99,7 +100,7 @@ def test_files_inside_an_ignored_directory_cannot_be_reincluded(repo: Path) -> N
     write(repo, ".gitignore", "build/\n!build/keep.py\n")
     write(repo, "build/keep.py")
 
-    assert walk_repository(repo) == []
+    assert walk_repository(repo).files == []
 
 
 def test_git_directory_is_never_walked(repo: Path) -> None:
@@ -119,13 +120,13 @@ def test_binary_files_are_skipped(repo: Path) -> None:
 def test_non_utf8_files_are_skipped(repo: Path) -> None:
     write(repo, "latin1.py", "name = 'caf\xe9'\n".encode("latin-1"))
 
-    assert walk_repository(repo) == []
+    assert walk_repository(repo).files == []
 
 
 def test_utf8_bom_is_dropped(repo: Path) -> None:
     write(repo, "bom.py", b"\xef\xbb\xbfx = 1\n")
 
-    assert walk_repository(repo)[0].text == "x = 1\n"
+    assert walk_repository(repo).files[0].text == "x = 1\n"
 
 
 def test_files_over_the_size_limit_are_skipped(repo: Path) -> None:
@@ -147,7 +148,7 @@ def test_file_count_limit_is_enforced(repo: Path) -> None:
         write(repo, f"m{index}.py")
     write(repo, "notes.txt")
 
-    assert len(walk_repository(repo, max_files=3)) == 3
+    assert len(walk_repository(repo, max_files=3).files) == 3
     with pytest.raises(FileLimitExceededError):
         walk_repository(repo, max_files=2)
 
@@ -246,3 +247,61 @@ def test_many_wildcards_against_a_long_name_match_in_linear_time(repo: Path) -> 
 
     assert paths(found) == [f"{deep}/main.py"]
     assert elapsed < 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "bell\x07.py",  # control
+        "new\nline.py",  # control
+        "zero\u200bwidth.py",  # zero-width space
+        "evil\u202eyp.md",  # right-to-left override
+        "isolate\u2066.ts",  # left-to-right isolate
+        "line\u2028sep.py",  # line separator
+        "para\u2029sep.py",  # paragraph separator
+        os.fsdecode(b"latin\xe9.py"),  # not UTF-8
+    ],
+)
+def test_files_with_unusable_names_are_skipped_and_counted(repo: Path, name: str) -> None:
+    # A .gitignore makes the walker match paths with RE2, which cannot take a name that is not
+    # UTF-8, so the name is checked first.
+    write(repo, ".gitignore", "*.log\n")
+    write(repo, "ok.py")
+    write(repo, name)
+
+    walk = walk_repository(repo)
+
+    assert (paths(walk), walk.skipped_paths) == (["ok.py"], 1)
+
+
+def test_a_directory_with_an_unusable_name_is_skipped_as_one_path(repo: Path) -> None:
+    write(repo, ".gitignore", "*.log\n")
+    write(repo, "hidden\u200b/a.py")
+    write(repo, "hidden\u200b/b.py")
+    write(repo, "src/main.py")
+
+    walk = walk_repository(repo)
+
+    assert (paths(walk), walk.skipped_paths) == (["src/main.py"], 1)
+
+
+def test_unusable_names_of_files_that_would_not_be_indexed_are_not_counted(repo: Path) -> None:
+    write(repo, "image\u200b.png", b"\x89PNG")
+    write(repo, "main.py")
+
+    assert walk_repository(repo).skipped_paths == 0
+
+
+def test_readable_unicode_names_are_kept(repo: Path) -> None:
+    write(repo, "docs/Überblick_概要.md", "# Hi\n")
+
+    walk = walk_repository(repo)
+
+    assert (paths(walk), walk.skipped_paths) == (["docs/Überblick_概要.md"], 0)
+
+
+def test_a_nul_byte_anywhere_marks_a_file_as_binary(repo: Path) -> None:
+    write(repo, "late.py", b"x = 1\n" * 2000 + b"\0")
+    write(repo, "main.py")
+
+    assert paths(walk_repository(repo)) == ["main.py"]

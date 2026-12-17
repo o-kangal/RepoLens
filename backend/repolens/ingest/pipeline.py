@@ -104,6 +104,8 @@ class IngestResult:
     """Distinct chunk contents sent to the embedder."""
     reused: int
     """Distinct chunk contents whose stored embedding was reused."""
+    skipped_paths: int
+    """Files and directories skipped because their name is unusable as a path."""
 
 
 def register_repository(
@@ -267,14 +269,14 @@ async def _index(
     repository = parse_github_url(url)
     async with clone(repository, ref) as checkout:
         walk = partial(walk_repository, max_files=max_files, ignore_limits=limits.ignore)
-        files = await asyncio.to_thread(
+        walked = await asyncio.to_thread(
             run_in_worker, walk, checkout.root, timeout=limits.worker_timeout, step="walking files"
         )
         commit_sha = checkout.commit_sha
 
     chunk_all = partial(_chunk_within_budget, chunker, max_chunks=limits.max_chunks)
     chunks = await asyncio.to_thread(
-        run_in_worker, chunk_all, files, timeout=limits.worker_timeout, step="chunking"
+        run_in_worker, chunk_all, walked.files, timeout=limits.worker_timeout, step="chunking"
     )
     stored = await asyncio.to_thread(
         _stored_embeddings,
@@ -305,6 +307,7 @@ async def _index(
         chunk_counts=dict(Counter(chunk.strategy for chunk in chunks)),
         embedded=len(missing),
         reused=len(stored),
+        skipped_paths=walked.skipped_paths,
     )
 
 

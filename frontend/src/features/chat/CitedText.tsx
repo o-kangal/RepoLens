@@ -4,8 +4,20 @@ import type { Source } from '../../api/query';
 // The marker grammar of backend/repolens/generation/citations.py: [S1], [S1, S3], [S1,S2].
 const MARKER = /\[(S\d+(?:\s*,\s*S\d+)*)\]/g;
 
+// Control, invisible (zero-width, bidirectional) and line-separator characters, and the lone
+// surrogates of a name that is not UTF-8: the backend skips such paths, and if one arrives the
+// tooltip shows it as <U+202E> rather than letting it hide text or make the path read like another.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
+
+export function visiblePath(path: string): string {
+  return path.replace(UNSEEN, (char) => {
+    const code = (char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0');
+    return `<U+${code}>`;
+  });
+}
+
 function location(source: Source): string {
-  return `${source.path}:${source.start_line}-${source.end_line}`;
+  return `${visiblePath(source.path)}:${source.start_line}-${source.end_line}`;
 }
 
 /**

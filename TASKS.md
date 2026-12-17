@@ -602,7 +602,7 @@ curl --silent --output /dev/null --write-out '%{http_code}\n' --header 'Host: ex
 ---
 
 ### Task 44: Ingest Hardening for Clone Size, Paths and Single Files
-- **Status:** ⏳ Pending
+- **Status:** ✅ Completed (2026-12-17)
 - **Type:** Feature
 - **Human Step:** None
 - **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`, `docs/plans/RepoLens_Plan.md` (§12)
