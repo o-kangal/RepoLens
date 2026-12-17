@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, sessionmaker
 
-from repolens.api.deps import get_clone, get_embedder, get_session_factory
+from repolens.api.deps import get_chunk_timeout, get_clone, get_embedder, get_session_factory
 from repolens.db.models import RepoStatus
 from repolens.ingest.chunk import Strategy
 from repolens.ingest.clone import InvalidRepositoryError
@@ -53,13 +53,19 @@ def request_indexing(
     session_factory: SessionFactory,
     embedder: Annotated[Embedder, Depends(get_embedder)],
     clone: Annotated[Clone, Depends(get_clone)],
+    chunk_timeout: Annotated[float, Depends(get_chunk_timeout)],
 ) -> IndexAccepted:
     try:
         repo_id = register_repository(session_factory, body.url, body.ref)
     except InvalidRepositoryError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     background_tasks.add_task(
-        run_index_job, repo_id, embedder=embedder, session_factory=session_factory, clone=clone
+        run_index_job,
+        repo_id,
+        embedder=embedder,
+        session_factory=session_factory,
+        chunk_timeout=chunk_timeout,
+        clone=clone,
     )
     return IndexAccepted(repo_id=repo_id, status=RepoStatus.RUNNING)
 

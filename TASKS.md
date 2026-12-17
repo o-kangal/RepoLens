@@ -506,7 +506,7 @@ uv --directory backend run python ../evals/dataset.py ../evals/datasets/<python-
 ---
 
 ### Task 40: Bounded Chunking Off the Event Loop
-- **Status:** ⏳ Pending
+- **Status:** ✅ Completed (2026-12-17)
 - **Type:** Feature
 - **Human Step:** None
 - **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`, `docs/plans/RepoLens_Plan.md` (§6, §12)

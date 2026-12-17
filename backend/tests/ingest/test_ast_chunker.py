@@ -1,4 +1,5 @@
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -324,3 +325,19 @@ def test_every_line_with_code_is_in_exactly_one_chunk(name: str, settings: dict[
     assert len(covered) == len(set(covered))
     with_words = {number for number, line in enumerate(lines, 1) if re.search(r"\w", line)}
     assert with_words <= set(covered)
+
+
+def test_import_lookup_stays_fast_with_many_imports_and_chunks() -> None:
+    # One search per import per chunk would take quadratic time on such a file.
+    count = 2000
+    imports = "".join(f"import mod{i}\n" for i in range(count))
+    functions = "".join(f"\n\ndef use{i}():\n    return mod{i}.value\n" for i in range(count))
+
+    started = time.perf_counter()
+    chunks = chunk_ast(python(imports + functions), merge_tokens=0)
+    elapsed = time.perf_counter() - started
+
+    functions_found = [chunk for chunk in chunks if chunk.kind is ChunkKind.FUNCTION]
+    assert len(functions_found) == count
+    assert all(header(chunk)[-1] == f"# imports: mod{i}" for i, chunk in enumerate(functions_found))
+    assert elapsed < 2

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     voyage_api_key: SecretStr | None = None
     rerank_model: str = "rerank-3"
     """Voyage reranker, used when a request asks for reranking."""
+    chunk_timeout_seconds: float = Field(default=300.0, gt=0)
+    """Wall-clock limit for chunking one repository; a slower job fails."""
 
     llm_provider: Literal["anthropic", "openai", "azure_openai"] = "anthropic"
     llm_model: str | None = None

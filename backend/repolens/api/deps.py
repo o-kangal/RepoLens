@@ -21,6 +21,8 @@ class Services:
     """One LLM per model a query may choose, the default first; empty without credentials."""
     reranker: Reranker | None
     """None when no reranking provider is configured."""
+    chunk_timeout: float
+    """Seconds an indexing job may spend chunking."""
 
 
 def get_services(request: Request) -> Services:
@@ -54,6 +56,10 @@ def require_reranker(reranker: Reranker | None) -> Reranker:
     if reranker is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "no reranker is configured")
     return reranker
+
+
+def get_chunk_timeout(request: Request) -> float:
+    return get_services(request).chunk_timeout
 
 
 def get_clone() -> Clone:

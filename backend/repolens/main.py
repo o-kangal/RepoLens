@@ -45,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 reranker=VoyageReranker(http=http, api_key=key, model=resolved.rerank_model)
                 if key is not None
                 else None,
+                chunk_timeout=resolved.chunk_timeout_seconds,
             )
             yield
         engine.dispose()

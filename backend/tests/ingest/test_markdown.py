@@ -1,3 +1,5 @@
+import time
+
 from repolens.ingest.chunk import Chunk, ChunkKind, Strategy
 from repolens.ingest.markdown import chunk_markdown
 from repolens.ingest.tokens import count_tokens
@@ -125,3 +127,20 @@ def test_heading_syntax_rules() -> None:
 
     assert spans(chunks) == [(1, 1), (2, 4), (5, 5), (6, 6)]
     assert [chunk.content.split("\n", 1)[0] for chunk in chunks[1:]] == ["Indented", "## ", "Child"]
+
+
+def test_a_heading_with_a_long_run_of_blanks_is_parsed_in_linear_time() -> None:
+    # A backtracking pattern takes quadratic time on the blanks before a closing "#" or a word.
+    blanks = " \t" * 100_000
+    text = f"## Title{blanks}y\n## Closed{blanks}#\n### Hashes{blanks}#{blanks}\n"
+
+    started = time.perf_counter()
+    chunks = chunks_of(text)
+    elapsed = time.perf_counter() - started
+
+    assert [chunk.content.split("\n", 1)[0] for chunk in chunks] == [
+        f"Title{blanks}y",
+        "Closed",
+        "Closed > Hashes",
+    ]
+    assert elapsed < 1
