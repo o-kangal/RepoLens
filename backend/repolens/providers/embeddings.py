@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import math
+from array import array
 from collections.abc import Sequence
 from typing import Literal, Protocol
 
@@ -39,8 +40,11 @@ class Embedder(Protocol):
     @property
     def dimension(self) -> int: ...
 
-    async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        """Embed texts for storage, in input order."""
+    async def embed_documents(self, texts: Sequence[str]) -> list[array[float]]:
+        """Embed texts for storage, in input order.
+
+        Each vector is a float32 ``array``, 4 bytes per value, since a job may hold many.
+        """
         ...
 
     async def embed_query(self, text: str) -> list[float]: ...
@@ -114,13 +118,13 @@ class VoyageEmbedder:
     def dimension(self) -> int:
         return self._dimension
 
-    async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        vectors: list[list[float]] = []
+    async def embed_documents(self, texts: Sequence[str]) -> list[array[float]]:
+        vectors: list[array[float]] = []
         batches = batch_texts(
             texts, max_texts=self._max_batch_texts, max_tokens=self._max_batch_tokens
         )
         for batch in batches:
-            vectors.extend(await self._embed(batch, "document"))
+            vectors.extend(array("f", vector) for vector in await self._embed(batch, "document"))
         return vectors
 
     async def embed_query(self, text: str) -> list[float]:
@@ -203,9 +207,9 @@ class FakeEmbedder:
     def dimension(self) -> int:
         return self._dimension
 
-    async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+    async def embed_documents(self, texts: Sequence[str]) -> list[array[float]]:
         self.calls.append(list(texts))
-        return [self._vector(text) for text in texts]
+        return [array("f", self._vector(text)) for text in texts]
 
     async def embed_query(self, text: str) -> list[float]:
         self.calls.append([text])

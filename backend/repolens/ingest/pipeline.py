@@ -9,6 +9,7 @@ import logging
 import multiprocessing
 import traceback
 import uuid
+from array import array
 from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import AbstractAsyncContextManager
@@ -16,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from multiprocessing.connection import Connection
 
+from pgvector import Vector
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session, sessionmaker
@@ -50,10 +52,18 @@ type Clone = Callable[[GitHubRepository, str | None], AbstractAsyncContextManage
 
 INTERRUPTED_MESSAGE = "indexing was interrupted by a restart"
 INTERNAL_ERROR_MESSAGE = "indexing failed because of an internal error"
+# Defaults well above the eval targets: h3 v2.0.8 has 4,551 chunks and 1.27 million tokens to
+# embed, Starlette 1.10.0 has 2,939 chunks and 0.62 million.
+MAX_CHUNKS = 25_000
+MAX_EMBEDDED_TOKENS = 5_000_000
 
 
 class WorkerTimeoutError(Exception):
     """A step run in a worker process did not finish within its time limit."""
+
+
+class BudgetExceededError(Exception):
+    """A job needs more chunks or embedded tokens than its budget allows."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +73,10 @@ class IngestLimits:
     worker_timeout: float
     """Seconds each CPU-bound step (walking the files, chunking them) may take."""
     ignore: IgnoreLimits = field(default_factory=IgnoreLimits)
+    max_chunks: int = MAX_CHUNKS
+    """Chunks of all strategies together."""
+    max_embedded_tokens: int = MAX_EMBEDDED_TOKENS
+    """Tokens of the distinct chunk contents sent to the embedder; stored ones are not counted."""
 
 
 # Failures whose message is safe and useful to show; anything else is reported generically.
@@ -73,6 +87,7 @@ _REPORTED_ERRORS = (
     IgnoreFileError,
     EmbeddingError,
     WorkerTimeoutError,
+    BudgetExceededError,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,7 +158,8 @@ async def index_repository(
 
     Walking the files and chunking them each run in a worker process that is killed after
     ``limits.worker_timeout`` seconds, so a slow repository fails its own job and never stalls
-    the event loop. ``chunker`` replaces
+    the event loop. A job over its chunk or token budget fails before anything is embedded.
+    ``chunker`` replaces
     ``chunk_files`` in tests; it must be a module-level function, since the worker imports it.
 
     The temporary clone is always removed, and a failure stores no chunks.
@@ -200,8 +216,9 @@ async def _index(
         )
         commit_sha = checkout.commit_sha
 
+    chunk_all = partial(_chunk_within_budget, chunker, max_chunks=limits.max_chunks)
     chunks = await asyncio.to_thread(
-        run_in_worker, chunker, files, timeout=limits.worker_timeout, step="chunking"
+        run_in_worker, chunk_all, files, timeout=limits.worker_timeout, step="chunking"
     )
     stored = await asyncio.to_thread(
         _stored_embeddings,
@@ -209,11 +226,17 @@ async def _index(
         embedder.model,
         {chunk.content_hash for chunk in chunks},
     )
-    missing: dict[str, str] = {}
+    missing: dict[str, Chunk] = {}
     for chunk in chunks:
         if chunk.content_hash not in stored:
-            missing.setdefault(chunk.content_hash, chunk.content)
-    vectors = await embedder.embed_documents(list(missing.values()))
+            missing.setdefault(chunk.content_hash, chunk)
+    tokens = sum(chunk.token_count for chunk in missing.values())
+    if tokens > limits.max_embedded_tokens:
+        raise BudgetExceededError(
+            f"repository needs {tokens} tokens embedded, more than the "
+            f"{limits.max_embedded_tokens} allowed per job"
+        )
+    vectors = await embedder.embed_documents([chunk.content for chunk in missing.values()])
     embeddings = stored | dict(zip(missing, vectors, strict=True))
 
     await asyncio.to_thread(
@@ -288,9 +311,24 @@ def _work[T, R](function: Callable[[T], R], argument: T, sender: Connection) -> 
     sender.close()
 
 
+def _chunk_within_budget(
+    chunker: Callable[[list[SourceFile]], list[Chunk]],
+    files: list[SourceFile],
+    *,
+    max_chunks: int,
+) -> list[Chunk]:
+    """Chunk in the worker and check the count there, so an oversized result is never sent."""
+    chunks = chunker(files)
+    if len(chunks) > max_chunks:
+        raise BudgetExceededError(
+            f"repository has {len(chunks)} chunks, more than the {max_chunks} allowed per job"
+        )
+    return chunks
+
+
 def _stored_embeddings(
     session_factory: sessionmaker[Session], model: str, hashes: set[str]
-) -> dict[str, list[float]]:
+) -> dict[str, array[float]]:
     """Embeddings already stored for these hashes, from the same model only."""
     if not hashes:
         return {}
@@ -300,7 +338,9 @@ def _stored_embeddings(
             .where(ChunkRow.content_hash.in_(hashes), ChunkRow.embedding_model == model)
             .ext(distinct_on(ChunkRow.content_hash))
         )
-        return {content_hash: list(vector) for content_hash, vector in rows if vector is not None}
+        return {
+            content_hash: array("f", vector) for content_hash, vector in rows if vector is not None
+        }
 
 
 def _load_request(
@@ -324,7 +364,7 @@ def _store(
     url: str,
     commit_sha: str,
     chunks: list[Chunk],
-    embeddings: dict[str, list[float]],
+    embeddings: dict[str, array[float]],
     model: str,
 ) -> None:
     """Mark the repository done with its chunks, in one transaction.
@@ -359,7 +399,9 @@ def _store(
                         "content": chunk.content,
                         "token_count": chunk.token_count,
                         "content_hash": chunk.content_hash,
-                        "embedding": embeddings[chunk.content_hash],
+                        # pgvector's Vector keeps the float32 array; a list would hold one
+                        # Python float per value for every row at once.
+                        "embedding": Vector(embeddings[chunk.content_hash].tolist()),
                         "embedding_model": model,
                     }
                     for chunk in chunks

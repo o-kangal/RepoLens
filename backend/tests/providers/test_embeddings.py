@@ -1,4 +1,5 @@
 import json
+from array import array
 from collections.abc import Callable, Iterator
 
 import httpx2
@@ -123,7 +124,8 @@ async def test_documents_are_embedded_in_batches_and_keep_input_order() -> None:
         texts[4:],
     ]
     assert {payload["input_type"] for payload in recorder.payloads()} == {"document"}
-    assert vectors == [vector_for(0), vector_for(1), vector_for(0), vector_for(1), vector_for(0)]
+    assert vectors == [array("f", vector_for(index % 2)) for index in range(5)]
+    assert {vector.typecode for vector in vectors} == {"f"}
 
 
 async def test_no_texts_means_no_request() -> None:
@@ -203,4 +205,5 @@ async def test_fake_is_deterministic_normalised_and_offline() -> None:
     assert fake.dimension == EMBEDDING_DIMENSION == len(first)
     assert first == again != second
     assert sum(value * value for value in first) == pytest.approx(1.0)
-    assert await fake.embed_query("alpha") == first
+    assert first.typecode == "f"
+    assert array("f", await fake.embed_query("alpha")) == first

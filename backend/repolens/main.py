@@ -53,6 +53,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         max_patterns=resolved.ignore_max_patterns,
                         max_pattern_chars=resolved.ignore_pattern_max_chars,
                     ),
+                    max_chunks=resolved.max_chunks_per_job,
+                    max_embedded_tokens=resolved.max_embedded_tokens_per_job,
                 ),
             )
             yield

@@ -25,6 +25,7 @@
 9. **Full-text tokens for code (Task 19):** ✅ Resolved (2026-11-13): `chunks.tsv` treats every run of non-alphanumeric characters as a word break (migration 0004), replacing the plain `to_tsvector('simple', content)` of the §5 schema, which kept `self.derive` and `UserService.findById` as single tokens so identifiers could not be found. Queries are split the same way, each term matches as a phrase, terms are joined with OR, and English stop words are dropped.
 10. **Ignore-pattern matcher (Task 41):** ✅ Resolved (2026-12-17): pathspec's `re2` backend with `google-re2`, rather than a cap on wildcards per pattern. RE2 matches in linear time, while the backtracking default took 21 seconds for one 8-wildcard pattern against a 60-character name, and even 3 wildcards cost 0.17 seconds per check on a 255-character name, multiplied by every file and pattern. On 11 github/gitignore templates against 25,131 real paths both backends gave the same decisions. A file whose patterns RE2 cannot compile fails the job with a clear message (Invariant 2: a repository is input, and its contents must not stall or crash ingestion).
 11. **Invalid ignore lines (Task 41):** ✅ Resolved (2026-12-17): a `.gitignore` line that is not a valid pattern (a lone `!`, a trailing backslash) is skipped, as git skips it, instead of failing the job. On 743 random ignore files dropping those lines changed none of `git check-ignore`'s decisions, so the walker keeps indexing exactly the files git tracks.
+12. **Per-job budget (Task 42):** ✅ Resolved (2026-12-17): at most 25,000 chunks of all strategies and 5 million tokens sent to the embedder per job (settings; stored contents are not counted). Measured on the Open Decision 3 commits: h3 has 4,551 chunks and 1.27 million tokens, Starlette 2,939 chunks and 0.62 million; current fastapi (52,620 chunks, 10.5 million tokens) is over the default and needs a raised setting. Voyage lists `voyage-code-4` at $0.12 per million tokens with the first 200 million free (docs.voyageai.com/docs/pricing, updated 2026-11-25), so a job costs at most about $0.60 once the free tokens are spent, in line with Open Decision 5's one-off costs. Counts use the approximate token counter (Open Decision 7), not Voyage's tokenizer.
 
 ---
 
@@ -552,7 +553,7 @@ uv --directory backend run pytest tests/ingest/test_walker.py tests/ingest/test_
 ---
 
 ### Task 42: Per-Job Budget for Chunks and Embedded Tokens
-- **Status:** ⏳ Pending
+- **Status:** ✅ Completed (2026-12-17)
 - **Type:** Feature
 - **Human Step:** None
 - **Read-Only Context Files:** `AGENTS.md`, `SPEC.md`, `docs/plans/RepoLens_Plan.md` (§5, §12)
