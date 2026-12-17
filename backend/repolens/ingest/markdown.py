@@ -7,7 +7,6 @@ from repolens.ingest.chunk import Chunk, ChunkKind, Strategy, make_chunk
 from repolens.ingest.tokens import split_lines
 from repolens.ingest.walker import SourceFile
 
-_HEADING = re.compile(r" {0,3}(#{2,3})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*\n?")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 HEADING_SEPARATOR = " > "
 
@@ -64,11 +63,11 @@ def _find_sections(lines: list[str]) -> list[_Section]:
             fence = fence_match.group(1)
             continue
 
-        heading = _HEADING.fullmatch(line)
+        heading = _heading(line)
         if heading is None:
             continue
-        title = (heading.group(2) or "").strip()
-        if len(heading.group(1)) == 2:
+        level, title = heading
+        if level == 2:
             current_h2 = title
             path = title
         else:
@@ -76,6 +75,28 @@ def _find_sections(lines: list[str]) -> list[_Section]:
         sections.append(_Section(start=index, heading_path=path))
 
     return sections
+
+
+def _heading(line: str) -> tuple[int, str] | None:
+    """The level and title of an ATX ``##`` or ``###`` heading line, or None.
+
+    String operations only, so the time stays linear in the line's length: after the ``#`` run
+    and its blanks, an optional closing ``#`` run is removed when blanks precede it.
+    """
+    text = line.removesuffix("\n")
+    if "\n" in text:
+        return None
+    indent = len(text) - len(text.lstrip(" "))
+    rest = text[indent:]
+    level = len(rest) - len(rest.lstrip("#"))
+    rest = rest[level:]
+    if indent > 3 or level not in (2, 3) or rest[:1] not in ("", " ", "\t"):
+        return None
+    title = rest.lstrip(" \t").rstrip(" \t")
+    closing = title.rstrip("#")
+    if closing != title and closing != closing.rstrip(" \t"):
+        title = closing
+    return level, title.strip()
 
 
 def _closes(marker: str, fence: str, line: str) -> bool:

@@ -6,11 +6,13 @@ A repository row exists from the moment indexing is requested, with status ``run
 
 import asyncio
 import logging
+import multiprocessing
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
+from multiprocessing.connection import Connection
 
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import distinct_on
@@ -44,8 +46,20 @@ type Clone = Callable[[GitHubRepository, str | None], AbstractAsyncContextManage
 
 INTERRUPTED_MESSAGE = "indexing was interrupted by a restart"
 INTERNAL_ERROR_MESSAGE = "indexing failed because of an internal error"
+
+
+class WorkerTimeoutError(Exception):
+    """A step run in a worker process did not finish within its time limit."""
+
+
 # Failures whose message is safe and useful to show; anything else is reported generically.
-_REPORTED_ERRORS = (InvalidRepositoryError, CloneError, FileLimitExceededError, EmbeddingError)
+_REPORTED_ERRORS = (
+    InvalidRepositoryError,
+    CloneError,
+    FileLimitExceededError,
+    EmbeddingError,
+    WorkerTimeoutError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,12 +99,17 @@ async def run_index_job(
     *,
     embedder: Embedder,
     session_factory: sessionmaker[Session],
+    chunk_timeout: float,
     clone: Clone = clone_github,
 ) -> None:
     """Background entry point: index the repository and log, rather than raise, a failure."""
     try:
         await index_repository(
-            repo_id, embedder=embedder, session_factory=session_factory, clone=clone
+            repo_id,
+            embedder=embedder,
+            session_factory=session_factory,
+            clone=clone,
+            chunk_timeout=chunk_timeout,
         )
     except Exception:
         logger.exception("indexing repository %s failed", repo_id)
@@ -101,10 +120,16 @@ async def index_repository(
     *,
     embedder: Embedder,
     session_factory: sessionmaker[Session],
+    chunk_timeout: float,
     clone: Clone = clone_github,
     max_files: int = MAX_FILES,
+    chunker: Callable[[list[SourceFile]], list[Chunk]] | None = None,
 ) -> IngestResult:
     """Index a registered repository and mark it done; on failure mark it failed and re-raise.
+
+    Chunking runs in a worker process that is killed after ``chunk_timeout`` seconds, so a slow
+    repository fails its own job and never stalls the event loop. ``chunker`` replaces
+    ``chunk_files`` in tests; it must be a module-level function, since the worker imports it.
 
     The temporary clone is always removed, and a failure stores no chunks.
     """
@@ -115,6 +140,8 @@ async def index_repository(
             session_factory=session_factory,
             clone=clone,
             max_files=max_files,
+            chunk_timeout=chunk_timeout,
+            chunker=chunker or chunk_files,
         )
     except Exception as exc:
         message = str(exc) if isinstance(exc, _REPORTED_ERRORS) else INTERNAL_ERROR_MESSAGE
@@ -141,6 +168,8 @@ async def _index(
     session_factory: sessionmaker[Session],
     clone: Clone,
     max_files: int,
+    chunk_timeout: float,
+    chunker: Callable[[list[SourceFile]], list[Chunk]],
 ) -> IngestResult:
     if embedder.dimension != EMBEDDING_DIMENSION:
         raise ValueError(
@@ -153,7 +182,9 @@ async def _index(
         files = await asyncio.to_thread(walk_repository, checkout.root, max_files=max_files)
         commit_sha = checkout.commit_sha
 
-    chunks = chunk_files(files)
+    chunks = await asyncio.to_thread(
+        run_in_worker, chunker, files, timeout=chunk_timeout, step="chunking"
+    )
     stored = await asyncio.to_thread(
         _stored_embeddings,
         session_factory,
@@ -196,6 +227,38 @@ def chunk_files(files: Iterable[SourceFile]) -> list[Chunk]:
         else:
             chunks.extend(chunk_ast(source))
     return chunks
+
+
+def run_in_worker[T, R](function: Callable[[T], R], argument: T, *, timeout: float, step: str) -> R:
+    """Run ``function(argument)`` in a fresh process and return its result.
+
+    The process is killed once ``timeout`` seconds have passed without a result, and the step
+    fails with ``WorkerTimeoutError``. A thread would not do: pure Python and ``re`` work holds
+    the GIL, so it would stall the event loop all the same. This call blocks; run it in a thread.
+    """
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=_work, args=(function, argument, sender), daemon=True)
+    process.start()
+    sender.close()  # the worker holds the only sending end, so its exit ends ``recv``
+    try:
+        if not receiver.poll(timeout):
+            raise WorkerTimeoutError(f"{step} took longer than {timeout:g} seconds")
+        try:
+            result: R = receiver.recv()
+        except EOFError:
+            process.join()
+            raise RuntimeError(f"{step} worker exited with code {process.exitcode}") from None
+        return result
+    finally:
+        process.kill()
+        process.join()
+        receiver.close()
+
+
+def _work[T, R](function: Callable[[T], R], argument: T, sender: Connection) -> None:
+    sender.send(function(argument))
+    sender.close()
 
 
 def _stored_embeddings(

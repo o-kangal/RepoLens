@@ -47,6 +47,7 @@ _JS_FIELDS = frozenset({"public_field_definition", "field_definition"})
 _LEADING = frozenset({"comment", "decorator"})
 _BLOCKS = frozenset({"block", "statement_block"})
 _HAS_WORD = re.compile(r"\w")
+_IDENTIFIER = re.compile(r"[\w$]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +121,10 @@ def chunk_ast(
             if len(parts) > 1:
                 symbol += f" (part {number} of {len(parts)})"
             header = [f"path: {source.path}", f"symbol: {symbol}"]
-            used = [name for name in imports if _uses(code, name)]
+            # One pass over the code, not one search per import; a dotted import counts by its
+            # first part.
+            words = set(_IDENTIFIER.findall(code))
+            used = [name for name in imports if name.split(".", 1)[0] in words]
             if used:
                 header.append(f"imports: {', '.join(used)}")
             largest = max(span.pieces, key=lambda piece: piece.lines)
@@ -428,12 +432,6 @@ def _descendants(node: Node, types: tuple[str, ...]) -> Iterator[Node]:
             yield current
             continue
         stack.extend(reversed(current.named_children))
-
-
-def _uses(code: str, name: str) -> bool:
-    """Whether ``code`` mentions an imported name; a dotted import counts by its first part."""
-    head = name.split(".", 1)[0]
-    return re.search(rf"(?<![\w$]){re.escape(head)}(?![\w$])", code) is not None
 
 
 def _grammar_for(source: SourceFile) -> Grammar | None:

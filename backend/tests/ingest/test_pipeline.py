@@ -1,16 +1,20 @@
+import asyncio
+import os
 import tempfile
+import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 
+import httpx2
 import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from repolens.db.models import Chunk as ChunkRow
 from repolens.db.models import Repo, RepoStatus
-from repolens.ingest.chunk import Strategy
+from repolens.ingest.chunk import Chunk, Strategy
 from repolens.ingest.clone import (
     Checkout,
     GitHubRepository,
@@ -22,12 +26,14 @@ from repolens.ingest.pipeline import (
     INTERRUPTED_MESSAGE,
     Clone,
     IngestResult,
+    WorkerTimeoutError,
     fail_interrupted_jobs,
     index_repository,
     register_repository,
     repository_status,
 )
-from repolens.ingest.walker import FileLimitExceededError
+from repolens.ingest.walker import FileLimitExceededError, SourceFile
+from repolens.main import create_app
 from repolens.providers.embeddings import Embedder, EmbeddingProviderError, FakeEmbedder
 from tests.ingest.git_fixtures import make_repo
 
@@ -38,6 +44,19 @@ FILES = {
     "README.md": "# App\n\n## Install\n\nRun it.\n",
     "src/main.py": "def main():\n    return 1\n",
 }
+CHUNK_TIMEOUT = 30.0
+
+
+# Chunkers for the worker process, which imports them from this module.
+def slow_chunker(_: list[SourceFile]) -> list[Chunk]:
+    # Summing a range runs in C and holds the GIL throughout, as a slow regex match does, so a
+    # thread would stall the API too.
+    sum(range(10**15))
+    return []
+
+
+def crashing_chunker(_: list[SourceFile]) -> list[Chunk]:
+    os._exit(3)
 
 
 @pytest.fixture
@@ -101,6 +120,7 @@ async def ingest(
         repo_id,
         embedder=embedder or FakeEmbedder(),
         session_factory=sessions,
+        chunk_timeout=CHUNK_TIMEOUT,
         clone=clone,
         max_files=max_files,
     )
@@ -274,6 +294,7 @@ async def test_walk_failure_marks_failed_removes_the_clone_and_stores_no_chunks(
             repo_id,
             embedder=FakeEmbedder(),
             session_factory=sessions,
+            chunk_timeout=CHUNK_TIMEOUT,
             clone=git_clone_of(source),
             max_files=1,
         )
@@ -336,3 +357,58 @@ def test_interrupted_jobs_are_marked_failed(sessions: sessionmaker[Session]) -> 
     found = repository_status(sessions, running)
     assert found is not None
     assert (found.status, found.error) == (RepoStatus.FAILED, INTERRUPTED_MESSAGE)
+
+
+async def test_a_chunking_timeout_fails_the_job_while_the_api_still_answers(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    clone, _ = local_clone(write_tree(tmp_path, FILES), "abc123")
+    repo_id = register_repository(sessions, URL, None)
+    job = asyncio.create_task(
+        index_repository(
+            repo_id,
+            embedder=FakeEmbedder(),
+            session_factory=sessions,
+            chunk_timeout=3,
+            clone=clone,
+            chunker=slow_chunker,
+        )
+    )
+    await asyncio.sleep(1)  # the worker is busy chunking by now
+
+    transport = httpx2.ASGITransport(app=create_app())
+    async with httpx2.AsyncClient(transport=transport, base_url="http://localhost") as client:
+        started = time.perf_counter()
+        response = await client.get("/api/health")
+        answered = time.perf_counter() - started
+
+    assert response.status_code == 200
+    assert answered < 0.5
+    assert not job.done()
+    with pytest.raises(WorkerTimeoutError):
+        await job
+    found = repository_status(sessions, repo_id)
+    assert found is not None
+    assert (found.status, found.error) == (RepoStatus.FAILED, "chunking took longer than 3 seconds")
+    assert count(sessions, ChunkRow) == 0
+
+
+async def test_a_crashed_chunking_worker_is_reported_generically(
+    tmp_path: Path, sessions: sessionmaker[Session]
+) -> None:
+    clone, _ = local_clone(write_tree(tmp_path, FILES), "abc123")
+    repo_id = register_repository(sessions, URL, None)
+
+    with pytest.raises(RuntimeError, match="exited with code 3"):
+        await index_repository(
+            repo_id,
+            embedder=FakeEmbedder(),
+            session_factory=sessions,
+            chunk_timeout=CHUNK_TIMEOUT,
+            clone=clone,
+            chunker=crashing_chunker,
+        )
+
+    found = repository_status(sessions, repo_id)
+    assert found is not None
+    assert (found.status, found.error) == (RepoStatus.FAILED, INTERNAL_ERROR_MESSAGE)
