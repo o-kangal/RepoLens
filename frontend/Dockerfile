@@ -1,6 +1,6 @@
 # Web image: the built app behind nginx, which also forwards /api to the backend so the browser
 # talks to one origin. Built from the repository root: docker build -f frontend/Dockerfile .
-FROM node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS build
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
 
 # The version in packageManager of package.json.
 RUN npm install --global pnpm@12.16.1
@@ -11,7 +11,7 @@ RUN pnpm install --frozen-lockfile
 COPY frontend frontend
 RUN pnpm run build
 
-FROM nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 # Run nginx as its own user, without root: Compose drops every capability, so a root master could
 # not switch its workers to another user. The pid file and temporary files move to /tmp.
 # `apk upgrade` takes the Alpine fixes published since the base image was built (Grype in CI).
